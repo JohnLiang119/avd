@@ -1,4 +1,4 @@
-﻿﻿## Why
+﻿## Why
 
 使用者的 F8 手機與小米電視在同一個區網（主要情境是 F8 分享 4G 熱點、電視連上 F8），希望 AVD 已下載的影片能**交給電視自己播放**：
 電視直接向手機讀取影片檔、用自己的播放器解碼，而不是鏡像手機畫面。這樣畫質不會因鏡像壓縮而變差，
@@ -45,10 +45,12 @@
   - `CastChannel`：Cast 協定連線（TLS 連電視 8009 埠、訊息封包編解碼、心跳）。
   - `CastSession`：啟動預設媒體接收器、載入媒體、播放／暫停／停止、查詢狀態。
   - `CastMediaServer`：只服務目前投放檔案的串流伺服器（沿用既有的 NanoHTTPD 依賴）。
+  - `TvCastManager`／`CastService`：投放的生命週期與前景服務（通知列可停止）。
   - `TvCastPlugin`：提供給前端呼叫的 Capacitor 外掛，於 `MainActivity` 註冊。
 - `AndroidManifest.xml`：新增 `CHANGE_WIFI_MULTICAST_STATE`（F8 以 Wi-Fi 用戶端連線時，SSDP 搜尋需要）。
 - `src/App.vue`：投放鈕、選擇電視對話框、投放控制面板。
-- `src/services/visualLanguage.ts`：新增投放動作的圖示並補測試。
+- `src/services/visualLanguage.ts`：新增投放（▭）與暫停（‖）的動作字元並補測試。
+- `src/services/tvCast.ts`：外掛封裝與純函式（找回記住的電視、時間格式化），並補 vitest。
 - **不新增任何第三方函式庫**，也不需要 Google Play 服務。
 - 不影響 Windows（Tauri）版本、下載流程與既有的快傳伺服器。
 

@@ -1,4 +1,4 @@
-﻿﻿## Context
+﻿## Context
 
 - 已下載項目以 `task.mediaUri` 記錄，Android 上通常是 MediaStore 的 `content://media/...`，少數為 `file://`。
 - 現有播放鍵呼叫 `DownloadService.playVideo` → 原生端以 `ACTION_VIEW` 交給外部播放器（VLC 等）。

@@ -74,7 +74,7 @@ final class CastSession implements CastChannel.Listener {
             if (!mediaLoaded.await(LOAD_TIMEOUT_S, TimeUnit.SECONDS)) {
                 throw new IOException("電視沒有開始播放（等候逾時），請確認手機與電視在同一個網路");
             }
-            if (loadError != null) throw new IOException("電視拒絕播放：" + loadError);
+            if (loadError != null) throw new IOException(loadError);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             abort();
@@ -176,7 +176,10 @@ final class CastSession implements CastChannel.Listener {
                     || "INVALID_REQUEST".equals(type) || "INVALID_PLAYER_STATE".equals(type)) {
                 if (mediaLoaded.getCount() > 0) {
                     String reason = payload.optString("reason", "");
-                    loadError = type + (reason.isEmpty() ? "" : "（" + reason + "）");
+                    String detail = type + (reason.isEmpty() ? "" : "，" + reason);
+                    loadError = "LOAD_FAILED".equals(type)
+                            ? "電視無法播放這個檔案（格式可能不支援；" + detail + "）"
+                            : "電視拒絕播放（" + detail + "）";
                     mediaLoaded.countDown();
                 }
             }
@@ -196,7 +199,7 @@ final class CastSession implements CastChannel.Listener {
             launched.countDown();
         }
         if (mediaLoaded.getCount() > 0) {
-            loadError = "連線中斷";
+            loadError = "與電視的連線中斷";
             mediaLoaded.countDown();
         }
         if (loaded) finish(true, "與電視的連線中斷：" + reason.getMessage());
