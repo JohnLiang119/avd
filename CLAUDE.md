@@ -17,3 +17,15 @@
    - OpenSpec 的 delta 規格檔（`openspec/changes/*/specs/**/spec.md`）：UTF-8 **無** BOM
      —— BOM 會使 archive 讀不到第一行的 `## Purpose`，靜默在新主規格留下 TBD 佔位符。
    - git commit 訊息檔：UTF-8 **無** BOM —— 否則 BOM 會混進 commit 標題。
+
+## 雲端工作階段的發布規則（使用者 2026-12-13 授權，持續有效）
+
+在 Claude 雲端工作階段修改 AVD 後，**不必詢問**，依序：
+1. 驗證：`npm test`、`npx vue-tsc --noEmit`、`npm run build`；修改原生程式（Java／Rust）時，另以開發分支手動觸發
+   `release.yml`（`workflow_dispatch`，只編譯）確認 APK 與 MSI 皆編譯成功。
+2. App 有變更時進版：`node scripts/bump-version.mjs <版號 patch+1>`，提交訊息 `chore: 版本進版至 v<版號>`。
+   只改文件或規格時**不進版**。
+3. 推送開發分支，開 PR（標題即 Release 更新說明），以 GitHub API 直接合併到 main。
+4. 合併後雲端自動建立標籤 `v<版號>` 與 Release；確認 Release 含 APK 與 MSI 後回報版本與連結。
+5. 任一驗證或雲端編譯失敗：**不得合併**，如實回報。
+
