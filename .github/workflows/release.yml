@@ -9,6 +9,8 @@ name: 雲端編譯發布
 on:
   push:
     tags: ['v*']
+    # 【暫時】驗證用：推送開發分支時只編譯不發布，驗證完即移除（見 tasks.md 4.2）。
+    branches: ['claude/relaxed-davinci-2ebjom']
   workflow_dispatch:
 
 permissions:
