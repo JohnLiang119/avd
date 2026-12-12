@@ -1,14 +1,15 @@
 # AVD 雲端編譯與發布（openspec change: cloud-build-release）
 #
-# 推送 v* 標籤 → 檢查版號 → 同時編譯 Android APK 與 Windows MSI → 兩者皆成功才發布 GitHub Release。
-#   正式版：git tag -a v1.0.145 -m "更新說明" && git push origin v1.0.145
-#   測試版：標籤含 "-"（如 v1.0.145-test.1）→ 發布為預先發行版，App 內自動更新看不到。
-# 手動觸發（Actions 頁面的 Run workflow）只編譯，安裝檔存成 Actions 產物 7 天，不發布。
+# 合併（推送）到 main → 版號檢查：package.json 的版號還沒有標籤 v<版號> 才繼續
+#   → 同時編譯 Android APK 與 Windows MSI → 兩者皆成功才建立標籤 v<版號> 與正式 Release。
+#   版號沒變（只改文件、或該版已發布）時其餘工作全部略過。
+#   發版的做法：在開發分支執行 node scripts/bump-version.mjs <新版號>、開 PR（標題即更新說明），在 GitHub 合併。
+# 手動觸發（Actions 頁面的 Run workflow）只編譯，安裝檔存成 Actions 產物 7 天，不建立標籤也不發布。
 name: 雲端編譯發布
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -25,37 +26,61 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
-      prerelease: ${{ steps.v.outputs.prerelease }}
+      build: ${{ steps.v.outputs.build }}
+      publish: ${{ steps.v.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - id: v
-        name: 解析並檢查版號
+        name: 解析版號並判斷是否發布
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="$GITHUB_REF_NAME"
-            RAW="${TAG#v}"
-            VERSION="${RAW%%-*}"            # 去掉 -test.1 之類的後綴
-            if [[ "$RAW" == *-* ]]; then PRE=true; else PRE=false; fi
-          else
-            TAG=""
-            VERSION="$(node -p "require('./package.json').version")"
-            PRE=false
-          fi
-          echo "標籤：${TAG:-（手動觸發，無標籤）}  版號：$VERSION  預先發行：$PRE"
+          VERSION="$(node -p "require('./package.json').version")"
+          TAG="v$VERSION"
           node scripts/bump-version.mjs --check "$VERSION"
+
+          # 查詢遠端是否已有這個版號的標籤（git/ref 為完全比對；只有 404 代表沒有，其他錯誤一律中止）
+          if err="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>&1)"; then
+            RELEASED=true
+          elif grep -q 'HTTP 404' <<<"$err"; then
+            RELEASED=false
+          else
+            echo "::error::無法查詢標籤 $TAG：$err"
+            exit 1
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if [[ "$RELEASED" == "true" ]]; then
+              BUILD=false; PUBLISH=false
+              echo "::notice::$TAG 已發布過（版號沒有變更），略過編譯與發布。"
+            else
+              BUILD=true; PUBLISH=true
+              echo "::notice::$TAG 尚未發布，編譯後將建立標籤與正式 Release。"
+            fi
+          else
+            BUILD=true; PUBLISH=false
+            if [[ "$RELEASED" == "true" ]]; then
+              echo "::notice::手動觸發，只編譯。$TAG 已發布過，合併到 main 後不會再發布（需先進版）。"
+            else
+              echo "::notice::手動觸發，只編譯。$TAG 尚未發布，合併到 main 後將自動發布。"
+            fi
+          fi
           {
             echo "version=$VERSION"
             echo "tag=$TAG"
-            echo "prerelease=$PRE"
+            echo "build=$BUILD"
+            echo "publish=$PUBLISH"
           } >> "$GITHUB_OUTPUT"
 
   android:
     name: 編譯 Android APK
     needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -123,6 +148,7 @@ jobs:
   windows:
     name: 編譯 Windows MSI
     needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: windows-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -158,7 +184,7 @@ jobs:
 
   release:
     name: 發布 GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.version.outputs.publish == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [version, android, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -168,21 +194,16 @@ jobs:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
-      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - name: 取得更新說明（附註標籤的說明，否則用 commit 標題）
+      - name: 取得更新說明（合併的 PR 標題，否則用 commit 標題）
         shell: bash
         run: |
-          ref_json="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG")"
-          obj_type="$(jq -r '.object.type' <<<"$ref_json")"
-          obj_sha="$(jq -r '.object.sha' <<<"$ref_json")"
-          if [[ "$obj_type" == "tag" ]]; then
-            notes="$(gh api "repos/$GH_REPO/git/tags/$obj_sha" --jq '.message')"
-          else
+          notes="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" --jq '.[0].title // empty' 2>/dev/null || true)"
+          if [[ -z "$notes" ]]; then
             notes="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.commit.message' | head -n 1)"
           fi
           notes="$(printf '%s' "$notes" | sed -e 's/[[:space:]]*$//')"
@@ -190,20 +211,14 @@ jobs:
           if [[ "$notes" != *"($TAG)"* ]]; then notes="$notes ($TAG)"; fi
           printf '%s\n' "$notes" > notes.txt
           echo "更新說明：$notes"
-      - name: 建立或更新 Release
+      - name: 建立標籤與 Release（已存在則覆蓋附件）
         shell: bash
         run: |
           ls -l dist
-          if [[ "$PRERELEASE" == "true" ]]; then
-            title="$TAG 測試版"
-            flags=(--prerelease)
-          else
-            title="v$VERSION 官方發布"
-            flags=(--latest)
-          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG 已存在，覆蓋附件"
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --title "$title" --notes-file notes.txt --verify-tag "${flags[@]}"
+            # --target 讓 gh 在合併後的 commit 上建立標籤；以 GITHUB_TOKEN 建立的標籤不會再觸發工作流程
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "v$VERSION 官方發布" --notes-file notes.txt --latest
           fi

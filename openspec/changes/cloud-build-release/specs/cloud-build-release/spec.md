@@ -1,23 +1,27 @@
 ## ADDED Requirements
 
-### Requirement: 推送版本標籤觸發雲端編譯
-推送符合 `v*` 的標籤時，系統 MUST 於 GitHub Actions 自動編譯 Android APK 與 Windows MSI，無須使用者的電腦參與。
+### Requirement: 合併到 main 且版號尚未發布時觸發雲端編譯與發布
+推送（含合併 PR）到 main 時，系統 MUST 讀取 `package.json` 的版號，並在遠端尚無標籤 `v<版號>` 時於 GitHub Actions 自動編譯 Android APK 與 Windows MSI 並發布，無須使用者的電腦參與，也無須使用者建立標籤。版號已有對應標籤時 MUST 略過編譯與發布。
 
-#### Scenario: 推送正式版標籤
-- **WHEN** 使用者推送標籤 `v1.0.145`
-- **THEN** 系統依序執行版號檢查，再同時編譯 `AVD_1.0.145_arm64-v8a.apk` 與 `AVD_1.0.145_x64_zh-TW.msi`
+#### Scenario: 合併進版的 PR
+- **WHEN** 使用者合併將版號進到 `1.0.145` 的 PR，且遠端沒有標籤 `v1.0.145`
+- **THEN** 系統依序執行版號檢查，再同時編譯 `AVD_1.0.145_arm64-v8a.apk` 與 `AVD_1.0.145_x64_zh-TW.msi`，兩者皆成功後發布
+
+#### Scenario: 版號沒有變更
+- **WHEN** 推送到 main 的變更沒有進版，遠端已有標籤 `v<目前版號>`
+- **THEN** 系統略過編譯與發布，不產生任何 Release
 
 #### Scenario: 手動觸發僅編譯
-- **WHEN** 使用者於 Actions 頁面手動觸發工作流程
+- **WHEN** 使用者或 Claude 以手動觸發執行工作流程
 - **THEN** 系統編譯 APK 與 MSI 並保存為 Actions 產物 7 天
-- **AND** 系統 MUST NOT 建立或修改任何 GitHub Release
+- **AND** 系統 MUST NOT 建立任何標籤，也不建立或修改任何 GitHub Release
 
 ### Requirement: 編譯前檢查版號一致
-系統 MUST 在編譯前確認標籤版號（去掉 `v` 前綴與 `-` 之後的後綴）與 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`android/app/build.gradle` 的版號完全一致。
+系統 MUST 在編譯前確認 `package.json` 的版號與 `package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`android/app/build.gradle` 的版號完全一致。
 
 #### Scenario: 版號不一致
-- **WHEN** 推送的標籤為 `v1.0.145` 而任一檔案的版號仍為 `1.0.144`
-- **THEN** 工作流程失敗並列出不一致的檔案，不進行編譯，也不建立 Release
+- **WHEN** `package.json` 為 `1.0.145` 而任一檔案的版號仍為 `1.0.144`
+- **THEN** 工作流程失敗並列出不一致的檔案，不進行編譯，也不建立標籤與 Release
 
 ### Requirement: APK 簽章須與歷來發布版相同
 系統 MUST 在 Android 編譯後以 `apksigner` 驗證 APK，並確認簽章憑證的 SHA-256 與歷來發布版（`release.keystore` 別名 `avd`）相同；不符時 MUST 判定編譯失敗，不得發布。
@@ -37,20 +41,12 @@
 - **WHEN** 遠端已存在與標籤同名的 Release
 - **THEN** 系統以新產物覆蓋其附件，不重複建立 Release
 
-### Requirement: 測試標籤發布為預先發行版
-標籤含 `-`（例如 `v1.0.145-test.1`）時，系統 MUST 將 Release 標為預先發行版，使 App 內自動更新（查詢 `releases/latest`）不會看到它。
-
-#### Scenario: 推送測試標籤
-- **WHEN** 使用者推送標籤 `v1.0.144-test.1`
-- **THEN** 系統建立標題為 `v1.0.144-test.1 測試版` 的預先發行版
-- **AND** App 內檢查更新的結果不受影響
-
 ### Requirement: Release 標題與內文沿用現行格式
-正式版 Release 的標題 MUST 為 `v<版號> 官方發布`，內文取自附註標籤的說明文字並以「說明 (v<版號>)」格式呈現；輕量標籤則改用該 commit 的標題。
+系統 MUST 於發布時建立指向該次合併 commit 的標籤 `v<版號>`，Release 標題 MUST 為 `v<版號> 官方發布` 並設為最新版；內文取自該 commit 所屬 PR 的標題並以「說明 (v<版號>)」格式呈現，找不到 PR 時改用該 commit 的標題。
 
-#### Scenario: 以附註標籤發版
-- **WHEN** 使用者執行 `git tag -a v1.0.145 -m "新增測試功能"` 並推送
-- **THEN** Release 標題為 `v1.0.145 官方發布`，內文為 `新增測試功能 (v1.0.145)`
+#### Scenario: 合併 PR 發版
+- **WHEN** 使用者合併標題為「新增投放到電視」、版號為 `1.0.145` 的 PR
+- **THEN** 系統建立標籤 `v1.0.145`，Release 標題為 `v1.0.145 官方發布`，內文為 `新增投放到電視 (v1.0.145)`
 
 ### Requirement: 進版腳本一次更新所有版號
 `scripts/bump-version.mjs <版號>` MUST 一次更新上述 6 個檔案的版號，並將 `versionCode` 加 1；進版前各檔版號不一致或新版號與目前相同時 MUST 拒絕執行且不修改任何檔案。
