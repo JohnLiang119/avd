@@ -68,7 +68,7 @@ Windows 找 `.msi`；找不到對應附件時會退回開啟 Release 網頁。
 ## 手機端發版流程（上線後）
 
 1. Claude 在開發分支改完、執行 `node scripts/bump-version.mjs <新版號>`、完成驗證後推送，並開 PR（標題即更新說明）。
-2. 使用者在 GitHub（手機 App 即可）按「合併」。
+2. 合併 PR：使用者已授權 Claude 以 GitHub API 自行合併（2026-12-13 起，v1.0.146 首次如此發布）；使用者也可自己在 GitHub 按「合併」。
 3. 約 10–15 分鐘後標籤與 Release 出現，App 內自動更新即可收到；F8 上（APK 檔名含版號，故先向 API 查網址）：
    ```bash
    curl -s https://api.github.com/repos/JohnLiang119/avd/releases/latest \
