@@ -19,6 +19,13 @@
 - **WHEN** 推送的標籤為 `v1.0.145` 而任一檔案的版號仍為 `1.0.144`
 - **THEN** 工作流程失敗並列出不一致的檔案，不進行編譯，也不建立 Release
 
+### Requirement: APK 簽章須與歷來發布版相同
+系統 MUST 在 Android 編譯後以 `apksigner` 驗證 APK，並確認簽章憑證的 SHA-256 與歷來發布版（`release.keystore` 別名 `avd`）相同；不符時 MUST 判定編譯失敗，不得發布。
+
+#### Scenario: 簽章憑證不符
+- **WHEN** 雲端產出的 APK 以其他金鑰（例如 Android 預設除錯金鑰）簽章
+- **THEN** Android 工作失敗並指出憑證不符，不建立 Release，已安裝的使用者不會收到無法覆蓋安裝的更新
+
 ### Requirement: 兩個平台皆成功才發布
 系統 MUST 僅在 APK 與 MSI 皆編譯成功後才建立 GitHub Release，避免某一平台的 App 內自動更新看到新版本卻找不到對應安裝檔。
 
