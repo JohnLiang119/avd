@@ -57,6 +57,15 @@
             android:exported="false" />
 
         <!--
+            投放到電視（cast-to-tv design.md D8）：投放期間讓串流伺服器與 Cast 連線
+            在畫面關閉時繼續運作。與 RadioPlaybackService 分開，兩者可同時存在。
+        -->
+        <service
+            android:name=".CastService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false" />
+
+        <!--
             鬧鐘觸發與「會讓既有登錄失效」的系統事件。
 
             exported="false" 不影響接收系統廣播：系統以 SYSTEM_UID 發送，權限檢查
@@ -164,6 +173,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 投放到電視：以 SSDP 群播搜尋區網內的電視 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
