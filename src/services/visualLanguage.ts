@@ -59,6 +59,14 @@ export const ACTION_GLYPH = {
    * 兩條直線是播放器通用的暫停記號。
    */
   pause: '‖',
+  /**
+   * 投放中倒退／前進幾秒。
+   *
+   * 雙角括號是播放器通用的倒轉／快轉記號；刻意不用三角形（▸ 已是播放）
+   * 或箭頭（↑↓ 是送出去）。
+   */
+  rewind: '«',
+  forward: '»',
 } as const;
 
 export type ActionName = keyof typeof ACTION_GLYPH;

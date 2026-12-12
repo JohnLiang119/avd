@@ -40,3 +40,12 @@
   （換片：舊影片 INTERRUPTED 被忽略、第二部接著播；啟動：第一次 SYSTEM_ERROR 後 1.5 秒重試成功；原有啟動／暫停／停止／播完／載入失敗流程不變。）
 - [ ] 5.6 實機：投放中再投放第二部、第三部；按停止後立刻再投放。
 
+## 6. 修訂：倒退、前進與拖曳進度
+
+- [x] 6.1 `CastProtocol.seek` 與 JUnit；`CastSession`／`TvCastManager`／`TvCastPlugin` 加 `seek`。
+- [x] 6.2 `tvCast.ts`：`seekCast` 與純函式 `clampSeekTarget`（含 vitest）。
+- [x] 6.3 `visualLanguage.ts`：新增倒退（«）、前進（»）字元並更新測試。
+- [x] 6.4 `App.vue`：控制面板加倒退 10 秒、前進 30 秒與可拖曳的進度條。
+- [x] 6.5 delta 規格補「倒退、前進與拖曳進度」；模擬接收端驗證 SEEK；本機與雲端編譯。
+- [ ] 6.6 實機：倒退、前進、拖曳進度。
+

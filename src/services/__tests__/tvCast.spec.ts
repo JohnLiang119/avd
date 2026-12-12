@@ -9,6 +9,7 @@ import {
   findRememberedTv,
   sanitizeRememberedTv,
   formatCastTime,
+  clampSeekTarget,
   describePlayerState,
   shouldRediscover,
   castErrorOf,
@@ -93,6 +94,25 @@ describe('formatCastTime', () => {
   it('未知長度顯示 --:--', () => {
     expect(formatCastTime(-1)).toBe('--:--');
     expect(formatCastTime(Number.NaN)).toBe('--:--');
+  });
+});
+
+describe('clampSeekTarget', () => {
+  it('範圍內原樣跳轉', () => {
+    expect(clampSeekTarget(42, 100)).toBe(42);
+  });
+
+  it('倒退超過開頭時跳到 0', () => {
+    expect(clampSeekTarget(-7, 100)).toBe(0);
+  });
+
+  it('前進超過片尾時停在結束前 1 秒，不讓投放直接結束', () => {
+    expect(clampSeekTarget(130, 100)).toBe(99);
+  });
+
+  it('片長未知時只擋下負數', () => {
+    expect(clampSeekTarget(500, -1)).toBe(500);
+    expect(clampSeekTarget(Number.NaN, 100)).toBe(0);
   });
 });
 

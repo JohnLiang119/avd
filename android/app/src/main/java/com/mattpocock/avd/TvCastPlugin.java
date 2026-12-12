@@ -150,6 +150,25 @@ public class TvCastPlugin extends Plugin implements TvCastManager.Listener {
         });
     }
 
+    /** 跳到指定位置；position 為秒。 */
+    @PluginMethod
+    public void seek(PluginCall call) {
+        Double position = call.getDouble("position");
+        if (position == null || position.isNaN() || position.isInfinite() || position < 0) {
+            call.reject("跳轉位置不正確", "INVALID_POSITION");
+            return;
+        }
+        double target = position;
+        worker.execute(() -> {
+            try {
+                TvCastManager.get(getContext()).seek(target);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage(), "CONTROL_FAILED", e);
+            }
+        });
+    }
+
     @PluginMethod
     public void stop(PluginCall call) {
         worker.execute(() -> {

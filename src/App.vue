@@ -1423,23 +1423,45 @@
     </van-popup>
 
     <!-- 投放控制面板：投放進行中時固定在畫面底部，關掉 App 再回來也會取回狀態 -->
-    <div v-if="castStatus && castStatus.active" style="height: 84px;" aria-hidden="true"></div>
+    <div v-if="castStatus && castStatus.active" style="height: 140px;" aria-hidden="true"></div>
     <div
       v-if="castStatus && castStatus.active"
       style="position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 1500; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12); padding: 10px 12px;"
     >
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-        <div style="min-width: 0; flex: 1;">
-          <div style="font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-            {{ ACTION_GLYPH.cast }} {{ castStatus.deviceName }} · {{ describePlayerState(castStatus.playerState) }} · {{ castTimeText }}
-          </div>
-          <div style="font-size: 13px; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">{{ castStatus.title }}</div>
+      <div style="font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+        {{ ACTION_GLYPH.cast }} {{ castStatus.deviceName }} · {{ describePlayerState(castStatus.playerState) }}
+      </div>
+      <div style="font-size: 13px; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">{{ castStatus.title }}</div>
+
+      <!-- 進度：拖曳期間顯示拖到的位置，放開才跳轉；片長未知時停用 -->
+      <div style="display: flex; align-items: center; gap: 10px; margin-top: 10px;">
+        <span style="font-size: 11px; color: #64748b; font-variant-numeric: tabular-nums; min-width: 36px;">{{ formatCastTime(castSliderPosition) }}</span>
+        <div style="flex: 1;">
+          <van-slider
+            :model-value="castSliderPosition"
+            :min="0"
+            :max="castSliderMax"
+            :step="1"
+            :disabled="!castSeekable"
+            bar-height="3px"
+            button-size="14px"
+            active-color="#64748b"
+            inactive-color="#e2e8f0"
+            @update:model-value="onCastSliderInput"
+            @change="onCastSliderChange"
+          />
         </div>
-        <div style="display: flex; gap: 4px; flex-shrink: 0;">
+        <span style="font-size: 11px; color: #64748b; font-variant-numeric: tabular-nums; min-width: 36px; text-align: right;">{{ formatCastTime(castStatus.duration) }}</span>
+      </div>
+
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px;">
+        <div style="display: flex; gap: 6px;">
+          <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="`倒退 ${CAST_REWIND_SECONDS} 秒`" @click="seekCastBy(-CAST_REWIND_SECONDS)">{{ ACTION_GLYPH.rewind }}</van-button>
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="castStatus.playerState === 'PAUSED' ? '繼續' : '暫停'" @click="toggleCastPause">{{ castStatus.playerState === 'PAUSED' ? ACTION_GLYPH.play : ACTION_GLYPH.pause }}</van-button>
+          <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="`前進 ${CAST_FORWARD_SECONDS} 秒`" @click="seekCastBy(CAST_FORWARD_SECONDS)">{{ ACTION_GLYPH.forward }}</van-button>
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" title="停止投放" @click="stopTvCast">{{ ACTION_GLYPH.stop }}</van-button>
-          <van-button size="mini" plain @click="changeCastTv">換電視</van-button>
         </div>
+        <van-button size="mini" plain @click="changeCastTv">換電視</van-button>
       </div>
     </div>
 
@@ -2043,8 +2065,9 @@ import {
 } from './services/nfcReader';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import {
-  TV_DISCOVER_TIMEOUT_MS, discoverTvs, castToTv, pauseCast, resumeCast, stopCast, getCastState, onCastStatus,
-  findRememberedTv, sanitizeRememberedTv, formatCastTime, describePlayerState, shouldRediscover, castErrorOf, isValidIpv4,
+  TV_DISCOVER_TIMEOUT_MS, CAST_REWIND_SECONDS, CAST_FORWARD_SECONDS,
+  discoverTvs, castToTv, pauseCast, resumeCast, seekCast, stopCast, getCastState, onCastStatus,
+  findRememberedTv, sanitizeRememberedTv, formatCastTime, clampSeekTarget, describePlayerState, shouldRediscover, castErrorOf, isValidIpv4,
   type TvDevice, type RememberedTv, type CastStatus,
 } from './services/tvCast';
 import {
@@ -6130,10 +6153,14 @@ const tvPickerManualIp = ref('');
 /** 選好電視後要投放的項目；從控制面板「換電視」進來時可能為 null。 */
 const tvPickerTask = ref<DownloadTask | null>(null);
 
-const castTimeText = computed(() => {
-  const s = castStatus.value;
-  if (!s) return '';
-  return `${formatCastTime(s.currentTime)} / ${formatCastTime(s.duration)}`;
+/** 拖曳進度條期間的位置；沒在拖時為 null，進度條跟著電視回報的進度走。 */
+const castSeekDraft = ref<number | null>(null);
+const castSeekable = computed(() => (castStatus.value?.duration ?? -1) > 0);
+const castSliderMax = computed(() => (castSeekable.value ? Math.floor(castStatus.value!.duration) : 1));
+const castSliderPosition = computed(() => {
+  if (castSeekDraft.value !== null) return castSeekDraft.value;
+  const t = castStatus.value?.currentTime ?? 0;
+  return Math.min(Math.max(0, Math.floor(t)), castSliderMax.value);
 });
 
 const searchTvs = async () => {
@@ -6268,6 +6295,35 @@ const toggleCastPause = async () => {
   } catch (e) {
     reportCastFailure(e);
   }
+};
+
+/** 跳到指定位置；先反映在畫面上，電視的狀態回報隨後會校正。 */
+const seekCastTo = async (target: number) => {
+  const s = castStatus.value;
+  if (!s) return;
+  const position = clampSeekTarget(target, s.duration);
+  try {
+    await seekCast(position);
+    if (castStatus.value) castStatus.value = { ...castStatus.value, currentTime: position };
+  } catch (e) {
+    reportCastFailure(e);
+  }
+};
+
+const seekCastBy = (deltaSeconds: number) => {
+  const s = castStatus.value;
+  if (!s) return;
+  void seekCastTo(s.currentTime + deltaSeconds);
+};
+
+const onCastSliderInput = (value: number) => {
+  castSeekDraft.value = value;
+};
+
+const onCastSliderChange = async (value: number) => {
+  castSeekDraft.value = value;
+  await seekCastTo(value);
+  castSeekDraft.value = null;
 };
 
 const stopTvCast = async () => {

@@ -182,6 +182,13 @@ final class TvCastManager {
         s.resume();
     }
 
+    void seek(double positionSeconds) throws IOException {
+        CastSession s = session;
+        if (s == null) throw new IOException("目前沒有正在投放的影片");
+        s.seek(positionSeconds);
+        currentTime = Math.max(0, positionSeconds);
+    }
+
     /** 停止投放（按鈕或通知列）。沒有投放時什麼都不做，但仍確保前景服務已結束。 */
     void stop() {
         CastSession s = session;

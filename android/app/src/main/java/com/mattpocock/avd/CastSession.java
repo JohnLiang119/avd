@@ -159,6 +159,14 @@ final class CastSession implements CastChannel.Listener {
         sendMedia("PLAY");
     }
 
+    /** 跳到指定位置（秒）。 */
+    void seek(double positionSeconds) throws IOException {
+        if (channel == null || !channel.isOpen() || transportId == null || mediaSessionId < 0) {
+            throw new IOException("目前沒有正在投放的影片");
+        }
+        channel.send(transportId, CastProtocol.NS_MEDIA, CastProtocol.seek(nextId(), mediaSessionId, positionSeconds));
+    }
+
     /** 使用者按停止：停止播放並關閉電視上的播放器，電視回到原本畫面。 */
     void stop() {
         if (!ended.compareAndSet(false, true)) return;
