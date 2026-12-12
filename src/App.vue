@@ -1533,8 +1533,18 @@
           <div v-if="updateProgress.totalBytes > 0" style="font-size: 12px; color: #64748b; text-align: right; margin-top: 8px;">
             {{ formatBytes(updateProgress.downloadedBytes) }} / {{ formatBytes(updateProgress.totalBytes) }}
           </div>
-          <div v-if="updateProgress.percent >= 100" style="font-size: 12px; color: #64748b; margin-top: 10px; font-weight: 500;">
+          <div v-if="updateProgress.percent >= 100 && !updateInstallLaunched" style="font-size: 12px; color: #64748b; margin-top: 10px; font-weight: 500;">
              下載完成，正在啟動安裝程序...
+          </div>
+          <div v-if="updateInstallLaunched" style="margin-top: 12px; text-align: left;">
+            <div style="font-size: 12px; color: #64748b; line-height: 1.6;">
+              請在系統安裝畫面按「安裝」。若沒有看到安裝畫面，請按「重新開啟安裝」；仍然不行可改用瀏覽器下載。
+            </div>
+            <div style="display: flex; gap: 8px; margin-top: 10px;">
+              <van-button size="small" type="primary" block @click="reopenApkInstaller">重新開啟安裝</van-button>
+              <van-button size="small" type="default" block @click="openBrowserRelease">瀏覽器下載</van-button>
+            </div>
+            <van-button size="small" type="default" block plain style="margin-top: 8px;" @click="closeUpdateModalAfterInstall">關閉</van-button>
           </div>
         </div>
 
@@ -2178,6 +2188,13 @@ const updateInfo = ref<UpdateInfo>({
 });
 const isUpdating = ref(false);
 const updateFailed = ref(false);
+/**
+ * Android 已叫起系統安裝程式。安裝畫面可能被系統壓在後面（小米 HyperOS），
+ * 此時對話框改為提供「重新開啟安裝／瀏覽器下載／關閉」，不能停在沒有按鈕的狀態（update-install-fallback）。
+ */
+const updateInstallLaunched = ref(false);
+/** 已下載的 APK 路徑，供「重新開啟安裝」不必重新下載 */
+const downloadedApkPath = ref('');
 const updateErrorMsg = ref('');
 const updateProgress = ref<DownloadProgress>({
   percent: 0,
@@ -2251,6 +2268,7 @@ const startDownloadAndInstall = async () => {
   if (isUpdating.value) return;
   isUpdating.value = true;
   updateFailed.value = false;
+  updateInstallLaunched.value = false;
   updateErrorMsg.value = '';
   updateStatusText.value = '正在連接伺服器...';
   updateProgress.value = {
@@ -2269,7 +2287,7 @@ const startDownloadAndInstall = async () => {
     }
 
     try {
-      await UpdateService.downloadAndInstall(updateInfo.value, (progress) => {
+      const apkPath = await UpdateService.downloadAndInstall(updateInfo.value, (progress) => {
         updateProgress.value = progress;
         if (progress.percent >= 100) {
           updateStatusText.value = '下載完成，正在啟動安裝程序...';
@@ -2277,6 +2295,11 @@ const startDownloadAndInstall = async () => {
           updateStatusText.value = `正在下載更新檔 (${progress.percent}%)...`;
         }
       });
+      if (apkPath) {
+        downloadedApkPath.value = apkPath;
+        updateInstallLaunched.value = true;
+        updateStatusText.value = '已開啟系統安裝畫面';
+      }
       return;
     } catch (e: any) {
       attempt++;
@@ -2287,6 +2310,22 @@ const startDownloadAndInstall = async () => {
       }
     }
   }
+};
+
+/** 安裝畫面沒有出現時，以已下載的 APK 再叫起一次（不重新下載） */
+const reopenApkInstaller = async () => {
+  if (!downloadedApkPath.value) return;
+  try {
+    await UpdateService.installDownloadedApk(downloadedApkPath.value);
+  } catch (e) {
+    reportError('開啟安裝程式', e);
+  }
+};
+
+const closeUpdateModalAfterInstall = () => {
+  showUpdateModal.value = false;
+  isUpdating.value = false;
+  updateInstallLaunched.value = false;
 };
 
 // 在瀏覽器開啟 Release 頁面
