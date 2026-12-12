@@ -98,6 +98,23 @@ jobs:
           done
           ls -l dist
           test -n "$(ls dist/*.apk 2>/dev/null)" || { echo "::error::找不到編譯出的 APK"; exit 1; }
+      - name: 確認簽章與歷來發布版相同（否則使用者無法覆蓋安裝）
+        shell: bash
+        env:
+          # android/app/release.keystore（別名 avd）的憑證 SHA-256，與 v1.0.144 以前所有發布版相同。
+          EXPECTED_CERT_SHA256: 1dca452195491be9a36634ede52afad030a9627c99761b21f3507897e081536a
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          for apk in dist/*.apk; do
+            out="$("$apksigner" verify --print-certs "$apk")"
+            echo "$out"
+            actual="$(grep -m1 'certificate SHA-256 digest' <<<"$out" | awk '{print $NF}')"
+            if [[ "$actual" != "$EXPECTED_CERT_SHA256" ]]; then
+              echo "::error::$apk 的簽章憑證 $actual 與發布版 $EXPECTED_CERT_SHA256 不同，已安裝的使用者將無法覆蓋更新"
+              exit 1
+            fi
+          done
+          echo "簽章憑證與歷來發布版一致。"
       - uses: actions/upload-artifact@v7
         with:
           name: apk
