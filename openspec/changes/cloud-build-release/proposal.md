@@ -36,6 +36,7 @@ Gradle 常駐程序吃 2–4 GB 記憶體，易被系統清除。雲端（GitHub
 ## Impact
 
 - 新增：`.github/workflows/release.yml`、`scripts/bump-version.mjs`。
+- 修正：`package-lock.json` 補上缺漏的 `@emnapi/runtime`（原 lock 與 `package.json` 不同步，雲端 `npm ci` 會直接失敗）。
 - 不修改 App 程式碼、原生端（Java / Rust）、簽章設定與 App 內自動更新邏輯。
 - 費用：公開 repo 的 GitHub Actions 免費、不限時數。
 - 時間：首次發布約 20–30 分鐘（Windows 端 Rust 全量編譯最久），之後有快取約 10–15 分鐘。
