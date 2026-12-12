@@ -29,3 +29,14 @@
   另以模擬的 Cast 接收端（本機 TLS 8009 埠）跑過 `CastSession` 全流程：啟動→暫停→停止、播放至 FINISHED、LOAD_FAILED。
 - [x] 4.3 雲端編譯 APK（含 `compileDebugJavaWithJavac`）通過（Actions 手動觸發，僅編譯）。
 - [ ] 4.4 實機（F8 + 小米電視）熱點模式與同一 Wi-Fi：搜尋、投放、暫停／繼續、遙控器快轉、停止、鎖屏 5 分鐘、電視重開後找回、MP3。
+
+## 5. 修訂：投放中再投放第二部（v1.0.145 實機回報 SYSTEM_ERROR）
+
+- [x] 5.1 `CastSession`：新增 `load()`，在既有播放器上換片；只採信目前 mediaSessionId 的狀態，舊影片的「已中斷」不視為結束。
+- [x] 5.2 `CastSession.start`：LAUNCH 失敗（LAUNCH_ERROR）時間隔 1.5 秒最多重試 2 次。
+- [x] 5.3 `TvCastManager.cast`：同一台電視投放中時沿用連線換片，失敗再退回重新連線；更新通知與狀態的標題。
+- [x] 5.4 delta 規格補「投放中再投放另一部」情境。
+- [x] 5.5 驗證：模擬接收端重現（啟動時先回 LAUNCH_ERROR、換片時先送舊影片 INTERRUPTED）並確認修正；本機與雲端編譯。
+  （換片：舊影片 INTERRUPTED 被忽略、第二部接著播；啟動：第一次 SYSTEM_ERROR 後 1.5 秒重試成功；原有啟動／暫停／停止／播完／載入失敗流程不變。）
+- [ ] 5.6 實機：投放中再投放第二部、第三部；按停止後立刻再投放。
+

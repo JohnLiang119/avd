@@ -24,6 +24,9 @@ final class CastSession implements CastChannel.Listener {
     private static final long LAUNCH_TIMEOUT_S = 20;
     private static final long LOAD_TIMEOUT_S = 30;
     private static final long POLL_INTERVAL_MS = 1000;
+    /** 啟動播放器失敗時的重試：電視剛關閉上一個播放器時會暫時回 SYSTEM_ERROR。 */
+    private static final int LAUNCH_ATTEMPTS = 3;
+    private static final long LAUNCH_RETRY_DELAY_MS = 1500;
 
     interface Callback {
         void onState(CastProtocol.MediaState state);
@@ -46,10 +49,16 @@ final class CastSession implements CastChannel.Listener {
     private volatile double lastDuration = -1;
     private volatile boolean loaded;
 
-    private final CountDownLatch launched = new CountDownLatch(1);
-    private final CountDownLatch mediaLoaded = new CountDownLatch(1);
+    // 每次 LAUNCH／LOAD 都換一個新的閂；舊的閂由 stop()／斷線一併放行
+    private volatile CountDownLatch launched = new CountDownLatch(1);
+    private volatile CountDownLatch mediaLoaded = new CountDownLatch(1);
     private volatile String launchError;
     private volatile String loadError;
+    /** 換片中：舊影片的狀態（電視會回報 INTERRUPTED）不可當成投放結束。 */
+    private volatile boolean loading;
+    private volatile int loadRequestId = -1;
+    /** 換片前的 mediaSessionId；之後屬於它的狀態一律忽略。 */
+    private volatile int staleMediaSessionId = -2;
 
     CastSession(String host, Callback callback) {
         this.host = host;
@@ -62,19 +71,9 @@ final class CastSession implements CastChannel.Listener {
             channel = new CastChannel(host, this);
             channel.connect();
             channel.send(CastProtocol.RECEIVER_ID, CastProtocol.NS_CONNECTION, CastProtocol.simple("CONNECT"));
-            channel.send(CastProtocol.RECEIVER_ID, CastProtocol.NS_RECEIVER,
-                    CastProtocol.launch(nextId(), CastProtocol.DEFAULT_MEDIA_RECEIVER));
-            if (!launched.await(LAUNCH_TIMEOUT_S, TimeUnit.SECONDS)) {
-                throw new IOException("電視沒有開啟播放器（等候逾時）");
-            }
-            if (launchError != null) throw new IOException("電視無法開啟播放器：" + launchError);
-
+            launchWithRetry();
             channel.send(transportId, CastProtocol.NS_CONNECTION, CastProtocol.simple("CONNECT"));
-            channel.send(transportId, CastProtocol.NS_MEDIA, CastProtocol.load(nextId(), url, contentType, title));
-            if (!mediaLoaded.await(LOAD_TIMEOUT_S, TimeUnit.SECONDS)) {
-                throw new IOException("電視沒有開始播放（等候逾時），請確認手機與電視在同一個網路");
-            }
-            if (loadError != null) throw new IOException(loadError);
+            loadMedia(url, contentType, title);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             abort();
@@ -90,6 +89,66 @@ final class CastSession implements CastChannel.Listener {
             return t;
         });
         poller.scheduleWithFixedDelay(this::poll, POLL_INTERVAL_MS, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * 在已開啟的播放器上換片：只送新的 LOAD，不關閉也不重新啟動播放器。
+     * 失敗時丟出例外但不關閉連線，由呼叫者決定是否改為重新連線。
+     */
+    void load(String url, String contentType, String title) throws IOException {
+        if (!loaded || ended.get() || channel == null || !channel.isOpen() || transportId == null) {
+            throw new IOException("目前沒有正在投放的影片");
+        }
+        loading = true;
+        try {
+            loadMedia(url, contentType, title);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("投放被中斷");
+        } finally {
+            loading = false;
+        }
+    }
+
+    /** 本連線已在播放，可直接換片。 */
+    boolean canReuse() {
+        return loaded && !ended.get() && channel != null && channel.isOpen() && transportId != null;
+    }
+
+    String host() {
+        return host;
+    }
+
+    private void launchWithRetry() throws IOException, InterruptedException {
+        for (int attempt = 1; ; attempt++) {
+            launchError = null;
+            launched = new CountDownLatch(1);
+            channel.send(CastProtocol.RECEIVER_ID, CastProtocol.NS_RECEIVER,
+                    CastProtocol.launch(nextId(), CastProtocol.DEFAULT_MEDIA_RECEIVER));
+            if (!launched.await(LAUNCH_TIMEOUT_S, TimeUnit.SECONDS)) {
+                throw new IOException("電視沒有開啟播放器（等候逾時）");
+            }
+            if (launchError == null) return;
+            if (ended.get() || attempt >= LAUNCH_ATTEMPTS || channel == null || !channel.isOpen()) {
+                throw new IOException("電視無法開啟播放器：" + launchError);
+            }
+            Log.w(TAG, "開啟播放器失敗（" + launchError + "），第 " + attempt + " 次，稍後重試");
+            Thread.sleep(LAUNCH_RETRY_DELAY_MS);
+        }
+    }
+
+    private void loadMedia(String url, String contentType, String title) throws IOException, InterruptedException {
+        loadError = null;
+        staleMediaSessionId = mediaSessionId >= 0 ? mediaSessionId : -2;
+        CountDownLatch latch = new CountDownLatch(1);
+        mediaLoaded = latch;
+        int rid = nextId();
+        loadRequestId = rid;
+        channel.send(transportId, CastProtocol.NS_MEDIA, CastProtocol.load(rid, url, contentType, title));
+        if (!latch.await(LOAD_TIMEOUT_S, TimeUnit.SECONDS)) {
+            throw new IOException("電視沒有開始播放（等候逾時），請確認手機與電視在同一個網路");
+        }
+        if (loadError != null) throw new IOException(loadError);
     }
 
     void pause() throws IOException {
@@ -158,6 +217,12 @@ final class CastSession implements CastChannel.Listener {
             if ("MEDIA_STATUS".equals(type)) {
                 CastProtocol.MediaState s = CastProtocol.parseMediaStatus(payload);
                 if (s == null) return;
+                boolean loadReply = payload.optInt("requestId", 0) == loadRequestId;
+                if (s.mediaSessionId >= 0 && s.mediaSessionId == staleMediaSessionId) {
+                    // 換片前那部影片的狀態（電視會回報 INTERRUPTED），除非就是 LOAD 的回覆（電視沿用了同一個編號）
+                    if (!loadReply) return;
+                    staleMediaSessionId = -2;
+                }
                 if (s.mediaSessionId >= 0) mediaSessionId = s.mediaSessionId;
                 if (s.duration >= 0) lastDuration = s.duration;
                 if (mediaLoaded.getCount() > 0) {
@@ -168,7 +233,7 @@ final class CastSession implements CastChannel.Listener {
                 CastProtocol.MediaState withDuration = s.duration >= 0 ? s
                         : new CastProtocol.MediaState(s.mediaSessionId, s.playerState, s.idleReason, s.currentTime, lastDuration);
                 if (!ended.get()) callback.onState(withDuration);
-                if (loaded && s.isEnded()) {
+                if (loaded && !loading && s.isEnded()) {
                     if (s.isError()) finish(true, "電視無法播放這個檔案（格式可能不支援）");
                     else finish(false, "FINISHED".equals(s.idleReason) ? "播放完畢" : "電視已停止播放");
                 }

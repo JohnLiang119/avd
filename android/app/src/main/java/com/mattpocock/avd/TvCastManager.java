@@ -79,29 +79,22 @@ final class TvCastManager {
         if (listener == l) listener = null;
     }
 
-    /** 開始投放；阻塞到電視接受媒體為止。已有投放時先結束舊的。 */
+    /**
+     * 開始投放；阻塞到電視接受媒體為止。
+     *
+     * 同一台電視已在投放時沿用同一個播放器換片（只送新的 LOAD）：先關閉播放器再立即重新啟動，
+     * 電視會因上一個播放器還在關閉而回 SYSTEM_ERROR（v1.0.145 實機回報）。換片失敗才結束舊投放、重新連線。
+     */
     void cast(String targetHost, String name, Uri uri, String mediaTitle, String mime) throws CastFailure {
         CastSession previous = session;
-        if (previous != null) previous.stop();
+        boolean reuse = previous != null && previous.canReuse() && previous.host().equals(targetHost);
+        if (previous != null && !reuse) previous.stop();
 
         synchronized (castLock) {
             String local = CastProtocol.pickSameSubnet(CastDiscovery.localAddresses(), targetHost);
             if (local == null) {
                 throw new CastFailure("NO_SUBNET",
                         "手機與電視（" + targetHost + "）不在同一個網路，請確認電視已連上手機的熱點或同一台路由器", null);
-            }
-            String url;
-            synchronized (serverLock) {
-                try {
-                    if (server == null || !server.isAlive()) {
-                        server = new CastMediaServer(app);
-                        server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true);
-                    }
-                    url = "http://" + local + ":" + server.getListeningPort() + server.setMedia(uri, mediaTitle, mime);
-                } catch (IOException e) {
-                    server = null;
-                    throw new CastFailure("CAST_FAILED", "無法啟動串流服務：" + e.getMessage(), e);
-                }
             }
 
             host = targetHost;
@@ -110,6 +103,29 @@ final class TvCastManager {
             playerState = "LOADING";
             currentTime = 0;
             duration = -1;
+
+            if (reuse && session == previous && previous.canReuse()) {
+                String url = prepareUrl(local, uri, mediaTitle, mime);
+                CastService.start(app, deviceName, title); // 更新通知列的標題
+                try {
+                    previous.load(url, mime, title);
+                    active = true;
+                    Log.i(TAG, "換片：" + deviceName + "：" + title + " ← " + url);
+                    publish(null, false);
+                    return;
+                } catch (IOException e) {
+                    if (session != previous) throw new CastFailure("CANCELLED", "已取消投放", e);
+                    Log.w(TAG, "沿用播放器換片失敗，改為重新連線", e);
+                    previous.stop();
+                    // stop() 會收掉串流伺服器，以下重新準備
+                    host = targetHost;
+                    deviceName = name == null || name.isEmpty() ? targetHost : name;
+                    title = mediaTitle == null ? "" : mediaTitle;
+                    playerState = "LOADING";
+                }
+            }
+
+            String url = prepareUrl(local, uri, mediaTitle, mime);
             // 先進前景：連線與載入可能要數秒，期間畫面被關掉也不該中斷
             CastService.start(app, deviceName, title);
 
@@ -136,6 +152,22 @@ final class TvCastManager {
             Log.i(TAG, "投放中：" + deviceName + "：" + title + " ← " + url);
         }
         publish(null, false);
+    }
+
+    /** 確保串流伺服器在執行，換上這個檔案並回傳電視要讀的網址（舊網址隨即失效）。 */
+    private String prepareUrl(String local, Uri uri, String mediaTitle, String mime) throws CastFailure {
+        synchronized (serverLock) {
+            try {
+                if (server == null || !server.isAlive()) {
+                    server = new CastMediaServer(app);
+                    server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true);
+                }
+                return "http://" + local + ":" + server.getListeningPort() + server.setMedia(uri, mediaTitle, mime);
+            } catch (IOException e) {
+                server = null;
+                throw new CastFailure("CAST_FAILED", "無法啟動串流服務：" + e.getMessage(), e);
+            }
+        }
     }
 
     void pause() throws IOException {
