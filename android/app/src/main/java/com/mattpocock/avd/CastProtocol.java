@@ -89,6 +89,13 @@ final class CastProtocol {
         return o;
     }
 
+    /** 跳到指定位置（秒）。播放狀態維持不變（暫停中跳轉後仍暫停）。 */
+    static JSONObject seek(int requestId, int mediaSessionId, double positionSeconds) {
+        JSONObject o = mediaCommand("SEEK", requestId, mediaSessionId);
+        put(o, "currentTime", Math.max(0, positionSeconds));
+        return o;
+    }
+
     static JSONObject getStatus(int requestId) {
         JSONObject o = simple("GET_STATUS");
         put(o, "requestId", requestId);

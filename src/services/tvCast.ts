@@ -56,6 +56,12 @@ export type CastErrorCode =
 
 // ---- 常數 ----
 
+/** 控制面板「倒退」的秒數。 */
+export const CAST_REWIND_SECONDS = 10;
+
+/** 控制面板「前進」的秒數。 */
+export const CAST_FORWARD_SECONDS = 30;
+
 /** 搜尋電視的等候時間。熱點下 SSDP 回應通常 1 秒內到，留餘裕給較慢的電視。 */
 export const TV_DISCOVER_TIMEOUT_MS = 3000;
 
@@ -105,6 +111,18 @@ export function formatCastTime(seconds: number): string {
   const ss = String(s).padStart(2, '0');
   if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${ss}`;
   return `${m}:${ss}`;
+}
+
+/**
+ * 倒退／前進／拖曳後要跳到的位置：夾在 0 與片長之間。
+ *
+ * 片長未知（負數）時只擋下負數。跳到片尾會讓電視立刻播完並結束投放，
+ * 故上限留 1 秒，讓使用者還看得到最後一刻、而不是直接被結束。
+ */
+export function clampSeekTarget(target: number, duration: number): number {
+  if (!Number.isFinite(target) || target < 0) return 0;
+  if (Number.isFinite(duration) && duration > 0) return Math.min(target, Math.max(0, duration - 1));
+  return target;
 }
 
 /** 播放狀態的中文說明。 */
@@ -183,6 +201,11 @@ export async function pauseCast(): Promise<void> {
 
 export async function resumeCast(): Promise<void> {
   await TvCastPlugin.resume();
+}
+
+/** 跳到指定位置（秒）。 */
+export async function seekCast(position: number): Promise<void> {
+  await TvCastPlugin.seek({ position });
 }
 
 export async function stopCast(): Promise<void> {

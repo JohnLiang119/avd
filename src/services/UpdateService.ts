@@ -182,12 +182,15 @@ export const UpdateService = {
   },
 
   /**
-   * 下載並自動叫起各平台原生安裝程序
+   * 下載並自動叫起各平台原生安裝程序。
+   *
+   * Android 回傳已下載 APK 的路徑：系統安裝畫面可能被壓在後面（小米 HyperOS），
+   * 前端據此提供「重新開啟安裝」而不必重新下載。Windows 回傳 null。
    */
   async downloadAndInstall(
     updateInfo: UpdateInfo,
     onProgress: (progress: DownloadProgress) => void
-  ): Promise<void> {
+  ): Promise<string | null> {
     if (!updateInfo.downloadUrl) {
       throw new Error('找不到可用的安裝檔下載連結');
     }
@@ -235,6 +238,7 @@ export const UpdateService = {
 
         // 喚起系統安裝 Intent
         await YoutubeDlPlugin.installApk({ filePath });
+        return filePath;
       } catch (err: any) {
         cleanup();
         throw err;
@@ -281,7 +285,13 @@ export const UpdateService = {
         if (unlisten) unlisten();
         throw new Error(`Windows 更新失敗: ${e.message || String(e)}`);
       }
+      return null;
     }
+  },
+
+  /** 以已下載的 APK 再叫起一次系統安裝程式（Android）。 */
+  async installDownloadedApk(filePath: string): Promise<void> {
+    await YoutubeDlPlugin.installApk({ filePath });
   },
 
   /**

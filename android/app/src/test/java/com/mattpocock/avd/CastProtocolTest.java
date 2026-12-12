@@ -226,4 +226,19 @@ public class CastProtocolTest {
         assertEquals("mp4", CastProtocol.extensionForMime("video/mp4"));
         assertEquals("mp3", CastProtocol.extensionForMime("audio/mpeg"));
     }
+
+    @Test
+    public void seekCarriesPositionAndMediaSession() throws Exception {
+        JSONObject o = CastProtocol.seek(9, 4, 125.5);
+        assertEquals("SEEK", o.getString("type"));
+        assertEquals(9, o.getInt("requestId"));
+        assertEquals(4, o.getInt("mediaSessionId"));
+        assertEquals(125.5, o.getDouble("currentTime"), 0.0001);
+        assertFalse("不改變播放狀態", o.has("resumeState"));
+    }
+
+    @Test
+    public void seekNeverGoesNegative() throws Exception {
+        assertEquals(0.0, CastProtocol.seek(1, 1, -3).getDouble("currentTime"), 0.0001);
+    }
 }
