@@ -15,7 +15,7 @@ Gradle 常駐程序吃 2–4 GB 記憶體，易被系統清除。雲端（GitHub
     `android/app/build.gradle`（`versionName`）一致，不一致即中止，不產生任何 Release。
   - **Android 工作**（Ubuntu）：`npm ci` → `npm test` → `npm run build` → `npx cap sync android` →
     `gradlew assembleDebug`（沿用本機做法，以 repo 內 `release.keystore` 簽章）→ 產出 `AVD_<版號>_arm64-v8a.apk`。
-  - **Windows 工作**（Windows）：`npm ci` → UPX 壓縮 `ffmpeg`、`rclone` sidecar → `npm run tauri:build` →
+  - **Windows 工作**（Windows）：`npm ci` → `npm run tauri:build`（sidecar 在版控內已是 UPX 壓縮版）→
     產出 `AVD_<版號>_x64_zh-TW.msi`。
   - **發布工作**：APK 與 MSI **都成功**才建立 GitHub Release（標題 `v<版號> 官方發布`，內文取自標籤說明），
     附件命名與現行完全相同；同名 Release 已存在時覆蓋附件（與 `release_avd.ps1` 行為一致）。

@@ -46,12 +46,14 @@ GitHub 的 `releases/latest` 不回傳預先發行版，App 內自動更新完�
 ### D7 執行環境
 - Node 22（Vite 8 需 20.19+）、JDK 21（Capacitor 8 需求）、Rust stable。
 - 快取：npm、Gradle（`setup-java` 內建）、Rust（`Swatinem/rust-cache`），縮短第二次之後的時間。
-- Windows 工作以 `choco install upx` 取得 UPX；取得失敗時跳過壓縮並在記錄中警告（與 `all.ps1` 行為一致）。
+- 不需要 UPX：實作時確認版控內的 `ffmpeg`、`rclone` sidecar 已是 UPX 壓縮後的檔案（`all.ps1` 就地壓縮後一併提交），
+  雲端直接使用即可（`yt-dlp` 本來就不壓縮）。
 - sidecar 執行檔已以 `x86_64-pc-windows-msvc` 檔名納入版控，與 `windows-latest` 的 Rust 目標平台相同，無需複製。
+- Actions 版本採實作當下最新主版號：checkout@v7、setup-node@v7、setup-java@v6、upload-artifact@v7、download-artifact@v8。
 
 ### D8 進版腳本以 Node 撰寫
 專案已依賴 Node，Windows 電腦、雲端工作階段、F8 的 Termux 都能執行，不需要 PowerShell。
-`versionCode` 一律 +1；`Cargo.lock` 只改 `name = "avd"` 那一筆的版號。
+`versionCode` 一律 +1；`Cargo.lock` 只改 `name = "app"`（本專案 Rust 套件名）那一筆的版號。
 
 ## 手機端發版流程（上線後）
 

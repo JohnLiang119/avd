@@ -1,0 +1,192 @@
+# AVD 雲端編譯與發布（openspec change: cloud-build-release）
+#
+# 推送 v* 標籤 → 檢查版號 → 同時編譯 Android APK 與 Windows MSI → 兩者皆成功才發布 GitHub Release。
+#   正式版：git tag -a v1.0.145 -m "更新說明" && git push origin v1.0.145
+#   測試版：標籤含 "-"（如 v1.0.145-test.1）→ 發布為預先發行版，App 內自動更新看不到。
+# 手動觸發（Actions 頁面的 Run workflow）只編譯，安裝檔存成 Actions 產物 7 天，不發布。
+name: 雲端編譯發布
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: 版號檢查
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: v
+        name: 解析並檢查版號
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            RAW="${TAG#v}"
+            VERSION="${RAW%%-*}"            # 去掉 -test.1 之類的後綴
+            if [[ "$RAW" == *-* ]]; then PRE=true; else PRE=false; fi
+          else
+            TAG=""
+            VERSION="$(node -p "require('./package.json').version")"
+            PRE=false
+          fi
+          echo "標籤：${TAG:-（手動觸發，無標籤）}  版號：$VERSION  預先發行：$PRE"
+          node scripts/bump-version.mjs --check "$VERSION"
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "prerelease=$PRE"
+          } >> "$GITHUB_OUTPUT"
+
+  android:
+    name: 編譯 Android APK
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Gradle 打包（assembleDebug，以 repo 內 release.keystore 簽章，與本機 all.ps1 相同）
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: 依現行規則重新命名 APK
+        shell: bash
+        run: |
+          mkdir -p dist
+          shopt -s nullglob
+          for apk in android/app/build/outputs/apk/debug/app-*debug.apk; do
+            name="$(basename "$apk")"
+            arch="${name#app-}"; arch="${arch%-debug.apk}"
+            if [[ "$name" == "app-debug.apk" ]]; then
+              dest="AVD_${VERSION}.apk"
+            else
+              dest="AVD_${VERSION}_${arch}.apk"
+            fi
+            cp "$apk" "dist/$dest"
+          done
+          ls -l dist
+          test -n "$(ls dist/*.apk 2>/dev/null)" || { echo "::error::找不到編譯出的 APK"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: dist/*.apk
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    name: 編譯 Windows MSI
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      # 版控內的 ffmpeg、rclone 已是 UPX 壓縮後的檔案，且檔名即 windows-latest 的
+      # x86_64-pc-windows-msvc，故不需 all.ps1 的複製與壓縮步驟。
+      - name: Tauri 打包 MSI
+        run: npm run tauri:build
+      - name: 收集 MSI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*$env:VERSION*.msi" | Select-Object -First 1
+          if (-not $msi) { Write-Error "找不到 $env:VERSION 版的 MSI"; exit 1 }
+          Copy-Item $msi.FullName dist/
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: msi
+          path: dist/*.msi
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: 發布 GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 取得更新說明（附註標籤的說明，否則用 commit 標題）
+        shell: bash
+        run: |
+          ref_json="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG")"
+          obj_type="$(jq -r '.object.type' <<<"$ref_json")"
+          obj_sha="$(jq -r '.object.sha' <<<"$ref_json")"
+          if [[ "$obj_type" == "tag" ]]; then
+            notes="$(gh api "repos/$GH_REPO/git/tags/$obj_sha" --jq '.message')"
+          else
+            notes="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.commit.message' | head -n 1)"
+          fi
+          notes="$(printf '%s' "$notes" | sed -e 's/[[:space:]]*$//')"
+          # 延續現行格式「說明 (v版號)」
+          if [[ "$notes" != *"($TAG)"* ]]; then notes="$notes ($TAG)"; fi
+          printf '%s\n' "$notes" > notes.txt
+          echo "更新說明：$notes"
+      - name: 建立或更新 Release
+        shell: bash
+        run: |
+          ls -l dist
+          if [[ "$PRERELEASE" == "true" ]]; then
+            title="$TAG 測試版"
+            flags=(--prerelease)
+          else
+            title="v$VERSION 官方發布"
+            flags=(--latest)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆蓋附件"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$title" --notes-file notes.txt --verify-tag "${flags[@]}"
+          fi
