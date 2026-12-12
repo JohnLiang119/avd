@@ -46,6 +46,19 @@ export const ACTION_GLYPH = {
    */
   moveUp: '▴',
   moveDown: '▾',
+  /**
+   * 在電視上播放已下載的影片（投放到電視）。
+   *
+   * 橫長方形即螢幕，與 `play`、`stop` 同屬幾何圖形一族；放在 `play` 旁邊，
+   * 讀起來是「▸ 在手機播、▭ 在電視播」。不用箭頭，免得與 `upload`（↑）混淆 ——
+   * 投放不會把檔案傳出手機，電視是向手機串流讀取。
+   */
+  cast: '▭',
+  /**
+   * 暫停投放中的播放。與 `play` 在同一個位置依狀態互換（同 `stop` 的說明）。
+   * 兩條直線是播放器通用的暫停記號。
+   */
+  pause: '‖',
 } as const;
 
 export type ActionName = keyof typeof ACTION_GLYPH;

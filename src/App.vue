@@ -466,6 +466,7 @@
                       </div>
                       <div class="footer-buttons" style="display: flex; gap: 4px;">
                         <van-button size="mini" @click="playVideo(subTask)" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.play }}</van-button>
+                        <van-button v-if="canCastToTv" size="mini" @click="castVideo(subTask)" title="在電視上播放" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.cast }}</van-button>
                         <van-button size="mini" @click="uploadToDrive(subTask)" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.upload }}</van-button>
                         <van-button size="mini" @click="removeSubTask(playlist, subTask.id)" title="清除卡片紀錄" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.remove }}</van-button>
                         <van-button size="mini" @click="deleteDownloadedFile(subTask)" title="徹底刪除實體檔案" :style="GLYPH_BUTTON_DANGER_STYLE">{{ ACTION_GLYPH.deleteFile }}</van-button>
@@ -542,6 +543,7 @@
               </div>
               <div class="footer-buttons" style="display: flex; gap: 6px;">
                 <van-button size="mini" @click="playVideo(task)" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.play }}</van-button>
+                <van-button v-if="canCastToTv" size="mini" @click="castVideo(task)" title="在電視上播放" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.cast }}</van-button>
                 <van-button size="mini" @click="uploadToDrive(task)" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.upload }}</van-button>
                 <van-button size="mini" @click="removeTask(task.id)" title="清除卡片紀錄" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.remove }}</van-button>
                 <van-button size="mini" @click="deleteDownloadedFile(task)" title="徹底刪除實體檔案" :style="GLYPH_BUTTON_DANGER_STYLE">{{ ACTION_GLYPH.deleteFile }}</van-button>
@@ -1372,6 +1374,75 @@
       </div>
     </van-popup>
 
+    <!--
+      投放到電視（cast-to-tv）：選擇電視。搜尋只找得到同一網路的 Chromecast 電視；
+      搜不到時可手動輸入 IP（電視的「設定 → 網路」可查到）。
+    -->
+    <van-popup v-model:show="showTvPicker" position="bottom" round closeable :style="{ maxHeight: '85vh' }">
+      <div style="padding: 20px 16px 24px;">
+        <div style="font-size: 16px; font-weight: bold; color: #0f172a; margin-bottom: 4px;">選擇電視</div>
+        <div style="font-size: 12px; color: #64748b; margin-bottom: 12px;">電視需與手機在同一個網路（例如連上手機的熱點）</div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <span style="font-size: 13px; color: #64748b; font-weight: bold;">附近的電視</span>
+          <van-button size="mini" plain :loading="tvPickerSearching" @click="searchTvs">重新搜尋</van-button>
+        </div>
+        <div v-if="tvPickerSearching && !tvPickerDevices.length" style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #64748b; padding: 10px 0;">
+          <van-loading size="16px" /> 搜尋中…
+        </div>
+        <div v-else-if="!tvPickerDevices.length" style="font-size: 13px; color: #94a3b8; padding: 10px 0;">
+          沒有找到電視。請確認電視已開機、與手機在同一個網路，或在下方輸入電視的 IP。
+        </div>
+        <div v-else style="max-height: 40vh; overflow-y: auto;">
+          <div
+            v-for="device in tvPickerDevices"
+            :key="device.udn || device.host"
+            @click="chooseTv({ udn: device.udn, name: device.name, host: device.host })"
+            style="display: flex; justify-content: space-between; align-items: center; padding: 12px 4px; border-bottom: 1px solid #f1f5f9; cursor: pointer;"
+          >
+            <div>
+              <div style="font-size: 14px; color: #0f172a;">{{ device.name }}</div>
+              <div style="font-size: 11px; color: #94a3b8;">{{ device.model ? device.model + ' · ' : '' }}{{ device.host }}</div>
+            </div>
+            <span v-if="rememberedTv && (rememberedTv.udn ? rememberedTv.udn === device.udn : rememberedTv.host === device.host)" style="font-size: 11px; color: #64748b;">上次使用</span>
+          </div>
+        </div>
+
+        <div style="font-size: 13px; color: #64748b; font-weight: bold; margin-top: 18px; margin-bottom: 8px;">手動輸入 IP</div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <input
+            v-model="tvPickerManualIp"
+            inputmode="decimal"
+            placeholder="例如 192.168.1.20"
+            style="flex: 1; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 14px;"
+            @keyup.enter="chooseManualTv"
+          />
+          <van-button size="small" type="primary" @click="chooseManualTv">連線</van-button>
+        </div>
+      </div>
+    </van-popup>
+
+    <!-- 投放控制面板：投放進行中時固定在畫面底部，關掉 App 再回來也會取回狀態 -->
+    <div v-if="castStatus && castStatus.active" style="height: 84px;" aria-hidden="true"></div>
+    <div
+      v-if="castStatus && castStatus.active"
+      style="position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 1500; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12); padding: 10px 12px;"
+    >
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+        <div style="min-width: 0; flex: 1;">
+          <div style="font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+            {{ ACTION_GLYPH.cast }} {{ castStatus.deviceName }} · {{ describePlayerState(castStatus.playerState) }} · {{ castTimeText }}
+          </div>
+          <div style="font-size: 13px; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;">{{ castStatus.title }}</div>
+        </div>
+        <div style="display: flex; gap: 4px; flex-shrink: 0;">
+          <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="castStatus.playerState === 'PAUSED' ? '繼續' : '暫停'" @click="toggleCastPause">{{ castStatus.playerState === 'PAUSED' ? ACTION_GLYPH.play : ACTION_GLYPH.pause }}</van-button>
+          <van-button size="mini" :style="GLYPH_BUTTON_STYLE" title="停止投放" @click="stopTvCast">{{ ACTION_GLYPH.stop }}</van-button>
+          <van-button size="mini" plain @click="changeCastTv">換電視</van-button>
+        </div>
+      </div>
+    </div>
+
     <van-dialog
       v-model:show="showParsingModal"
       :show-confirm-button="false"
@@ -1960,7 +2031,12 @@ import {
   getNfcStatus, startNfcScan, stopNfcScan, openNfcSettings as openNfcSystemSettings, onNfcTag, onNfcState,
   type NfcHistoryEntry, type NfcStatus,
 } from './services/nfcReader';
-import type { PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import {
+  TV_DISCOVER_TIMEOUT_MS, discoverTvs, castToTv, pauseCast, resumeCast, stopCast, getCastState, onCastStatus,
+  findRememberedTv, sanitizeRememberedTv, formatCastTime, describePlayerState, shouldRediscover, castErrorOf, isValidIpv4,
+  type TvDevice, type RememberedTv, type CastStatus,
+} from './services/tvCast';
 import {
   appendErrorEntry, formatErrorLog, sortedForDisplay, decideJournalTransition, type ErrorEntry,
 } from './composables/useErrorLog';
@@ -5990,6 +6066,210 @@ const playVideo = async (task: DownloadTask) => {
     console.error('Play video error:', e);
   }
 };
+
+// ---- 投放到電視（cast-to-tv）----
+// 只在 Android 手機模式出現：Windows 版沒有原生外掛；TV 模式下本機清單本來就隱藏。
+
+const canCastToTv = !isTauri() && Capacitor.getPlatform() === 'android';
+
+/** 上次投放的電視；下次按投放鈕直接連它，連不上才重新搜尋或讓使用者重選（design.md D6）。 */
+const rememberedTv = storage.defineSetting<RememberedTv | null>('avd_cast_tv', null, {
+  deserialize: (raw) => sanitizeRememberedTv(raw),
+});
+
+/** 目前的投放狀態；沒有投放時為 null，控制面板據此顯示。 */
+const castStatus = ref<CastStatus | null>(null);
+/** 連線中（啟動電視播放器可能要數秒），期間不接受第二次投放。 */
+const castConnecting = ref(false);
+/** 最近一次投放的項目，「換電視」時用它在新電視上接著播。 */
+const lastCastTask = ref<DownloadTask | null>(null);
+
+const showTvPicker = ref(false);
+const tvPickerDevices = ref<TvDevice[]>([]);
+const tvPickerSearching = ref(false);
+const tvPickerManualIp = ref('');
+/** 選好電視後要投放的項目；從控制面板「換電視」進來時可能為 null。 */
+const tvPickerTask = ref<DownloadTask | null>(null);
+
+const castTimeText = computed(() => {
+  const s = castStatus.value;
+  if (!s) return '';
+  return `${formatCastTime(s.currentTime)} / ${formatCastTime(s.duration)}`;
+});
+
+const searchTvs = async () => {
+  tvPickerSearching.value = true;
+  try {
+    tvPickerDevices.value = await discoverTvs(TV_DISCOVER_TIMEOUT_MS);
+  } catch (e) {
+    reportError('搜尋電視', castErrorOf(e).message);
+  } finally {
+    tvPickerSearching.value = false;
+  }
+};
+
+const openTvPicker = (task: DownloadTask | null, devices?: TvDevice[]) => {
+  tvPickerTask.value = task;
+  tvPickerManualIp.value = '';
+  showTvPicker.value = true;
+  if (devices && devices.length) {
+    tvPickerDevices.value = devices;
+  } else {
+    tvPickerDevices.value = [];
+    void searchTvs();
+  }
+};
+
+/** 投放到指定電視；成功時記住它。失敗時丟出原生端的錯誤，交給呼叫者決定是否重試。 */
+const startCast = async (task: DownloadTask, tv: RememberedTv) => {
+  castConnecting.value = true;
+  showLoadingToast({ message: `正在連線「${tv.name}」…`, forbidClick: false, duration: 0 });
+  try {
+    const status = await castToTv({
+      host: tv.host,
+      deviceName: tv.name,
+      uri: task.mediaUri!,
+      title: task.title || '',
+    });
+    rememberedTv.value = { udn: tv.udn, name: tv.name, host: tv.host };
+    lastCastTask.value = task;
+    castStatus.value = status;
+  } finally {
+    castConnecting.value = false;
+    closeToast();
+  }
+};
+
+/** 回報投放失敗；使用者自己按停止造成的取消不算失敗。 */
+const reportCastFailure = (e: unknown) => {
+  const { code, message } = castErrorOf(e);
+  if (code === 'CANCELLED') return;
+  reportError('投放到電視', message);
+};
+
+const castVideo = async (task: DownloadTask) => {
+  if (!task.mediaUri) {
+    showToast('此為舊版下載，請重新下載以啟用播放功能');
+    return;
+  }
+  if (castConnecting.value) return;
+  const tv = rememberedTv.value;
+  if (!tv) {
+    openTvPicker(task);
+    return;
+  }
+  try {
+    await startCast(task, tv);
+  } catch (e) {
+    const { code } = castErrorOf(e);
+    if (!shouldRediscover(code)) {
+      reportCastFailure(e);
+      return;
+    }
+    // 連不上：電視可能換了 IP（熱點重開後常見），以 UDN 重新找它
+    showLoadingToast({ message: '找不到電視，重新搜尋中…', forbidClick: false, duration: 0 });
+    let devices: TvDevice[] = [];
+    try {
+      devices = await discoverTvs(TV_DISCOVER_TIMEOUT_MS);
+    } catch (err) {
+      console.error('重新搜尋電視失敗', err);
+    } finally {
+      closeToast();
+    }
+    const found = findRememberedTv(devices, tv);
+    if (found && found.host !== tv.host) {
+      try {
+        await startCast(task, { udn: found.udn, name: found.name, host: found.host });
+        return;
+      } catch (err) {
+        reportCastFailure(err);
+        return;
+      }
+    }
+    showToast({ message: `連不上「${tv.name}」，請確認電視已開機，或改選其他電視`, duration: 4000 });
+    openTvPicker(task, devices);
+  }
+};
+
+const chooseTv = async (tv: RememberedTv) => {
+  showTvPicker.value = false;
+  const task = tvPickerTask.value;
+  tvPickerTask.value = null;
+  if (!task) {
+    // 從控制面板「換電視」進來、但沒有可接著播的項目：只換記住的電視
+    rememberedTv.value = { udn: tv.udn, name: tv.name, host: tv.host };
+    showToast(`之後投放到「${tv.name}」`);
+    return;
+  }
+  try {
+    await startCast(task, tv);
+  } catch (e) {
+    reportCastFailure(e);
+  }
+};
+
+const chooseManualTv = () => {
+  const ip = tvPickerManualIp.value.trim();
+  if (!isValidIpv4(ip)) {
+    showToast('請輸入電視的 IP，例如 192.168.1.20');
+    return;
+  }
+  void chooseTv({ udn: '', name: ip, host: ip });
+};
+
+const toggleCastPause = async () => {
+  const s = castStatus.value;
+  if (!s) return;
+  const pausing = s.playerState !== 'PAUSED';
+  try {
+    if (pausing) await pauseCast();
+    else await resumeCast();
+    // 先反映在畫面上，電視的狀態回報隨後會校正
+    castStatus.value = { ...s, playerState: pausing ? 'PAUSED' : 'PLAYING' };
+  } catch (e) {
+    reportCastFailure(e);
+  }
+};
+
+const stopTvCast = async () => {
+  try {
+    await stopCast();
+  } catch (e) {
+    reportCastFailure(e);
+  }
+  castStatus.value = null;
+};
+
+const changeCastTv = () => {
+  openTvPicker(lastCastTask.value);
+};
+
+let castStatusHandle: PluginListenerHandle | null = null;
+
+onMounted(async () => {
+  if (!canCastToTv) return;
+  try {
+    castStatusHandle = await onCastStatus((s) => {
+      if (s.ended) {
+        castStatus.value = null;
+        if (s.error && s.message) reportError('投放到電視', s.message);
+        else if (s.message) showToast(s.message);
+        return;
+      }
+      castStatus.value = s;
+    });
+    // 畫面重建（例如從通知列回到 App）時取回進行中的投放
+    const current = await getCastState();
+    if (current.active) castStatus.value = current;
+  } catch (e) {
+    console.error('投放狀態監聽失敗', e);
+  }
+});
+
+onUnmounted(() => {
+  castStatusHandle?.remove();
+  castStatusHandle = null;
+});
 
 const openDownloadFolder = async () => {
   await DownloadService.openDownloadFolder();
