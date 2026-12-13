@@ -41,6 +41,8 @@ export interface CastStatus {
   /** 電視播放器音量 0–1；電視尚未回報時為 -1 */
   volume: number;
   muted: boolean;
+  /** 只聽聲音：影片以音訊類型投放，電視只播聲音、畫面黑底加標題 */
+  audioOnly: boolean;
   /** 投放結束時為 true（播完、電視端關閉、斷線、出錯） */
   ended?: boolean;
   error?: boolean;
@@ -162,6 +164,11 @@ export function shouldRediscover(code: CastErrorCode | undefined): boolean {
   return code === 'UNREACHABLE';
 }
 
+/** 控制面板切換鈕的文字：目前只聽聲音時按下會顯示畫面，反之亦然。 */
+export function audioOnlyToggleLabel(audioOnly: boolean): string {
+  return audioOnly ? '顯示畫面' : '只聽聲音';
+}
+
 /** 自 Capacitor 的拒絕中取出錯誤代碼與訊息。 */
 export function castErrorOf(e: unknown): { code: CastErrorCode | undefined; message: string } {
   const err = e as any;
@@ -181,6 +188,7 @@ function toStatus(data: any): CastStatus {
     duration: Number(data?.duration ?? -1),
     volume: Number(data?.volume ?? -1),
     muted: Boolean(data?.muted),
+    audioOnly: Boolean(data?.audioOnly),
   };
   if (data?.ended) status.ended = true;
   if (data?.error) status.error = true;
@@ -208,6 +216,8 @@ export async function castToTv(options: {
   uri: string;
   title: string;
   mimeType?: string;
+  /** 只聽聲音（電視不顯示影片畫面） */
+  audioOnly?: boolean;
 }): Promise<CastStatus> {
   return toStatus(await TvCastPlugin.cast(options));
 }
@@ -228,6 +238,11 @@ export async function setCastVolume(level: number): Promise<void> {
 /** 切換靜音（不改變音量大小）。 */
 export async function setCastMuted(muted: boolean): Promise<void> {
   await TvCastPlugin.setVolume({ muted });
+}
+
+/** 切換只聽聲音／顯示畫面；電視會從目前位置接續播放。 */
+export async function setCastAudioOnly(audioOnly: boolean): Promise<CastStatus> {
+  return toStatus(await TvCastPlugin.setAudioOnly({ audioOnly }));
 }
 
 /** 跳到指定位置（秒）。 */

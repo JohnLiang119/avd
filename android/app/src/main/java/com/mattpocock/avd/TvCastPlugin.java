@@ -110,11 +110,12 @@ public class TvCastPlugin extends Plugin implements TvCastManager.Listener {
         String deviceName = call.getString("deviceName", host);
         String title = call.getString("title", "");
         String requestedMime = call.getString("mimeType", "");
+        boolean audioOnly = Boolean.TRUE.equals(call.getBoolean("audioOnly", false));
 
         worker.execute(() -> {
             try {
                 String mime = resolveMime(uri, requestedMime);
-                TvCastManager.get(getContext()).cast(host, deviceName, uri, title, mime);
+                TvCastManager.get(getContext()).cast(host, deviceName, uri, title, mime, audioOnly);
                 call.resolve(JSObject.fromJSONObject(TvCastManager.get(getContext()).state()));
             } catch (TvCastManager.CastFailure e) {
                 Log.w(TAG, "投放失敗（" + e.code + "）", e);
@@ -169,6 +170,25 @@ public class TvCastPlugin extends Plugin implements TvCastManager.Listener {
                 if (level != null) m.setVolume(level);
                 if (mute != null) m.setMuted(mute);
                 call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage(), "CONTROL_FAILED", e);
+            }
+        });
+    }
+
+    /** 切換只聽聲音（true）／顯示畫面（false），從目前位置接續。 */
+    @PluginMethod
+    public void setAudioOnly(PluginCall call) {
+        Boolean value = call.getBoolean("audioOnly");
+        if (value == null) {
+            call.reject("缺少 audioOnly", "INVALID_ARGUMENT");
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                TvCastManager m = TvCastManager.get(getContext());
+                m.setAudioOnly(value);
+                call.resolve(JSObject.fromJSONObject(m.state()));
             } catch (Exception e) {
                 call.reject(e.getMessage(), "CONTROL_FAILED", e);
             }

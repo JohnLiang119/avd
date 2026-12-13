@@ -77,7 +77,7 @@ final class CastSession implements CastChannel.Listener {
             channel.send(CastProtocol.RECEIVER_ID, CastProtocol.NS_CONNECTION, CastProtocol.simple("CONNECT"));
             launchWithRetry();
             channel.send(transportId, CastProtocol.NS_CONNECTION, CastProtocol.simple("CONNECT"));
-            loadMedia(url, contentType, title);
+            loadMedia(url, contentType, title, 0);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             abort();
@@ -100,12 +100,17 @@ final class CastSession implements CastChannel.Listener {
      * 失敗時丟出例外但不關閉連線，由呼叫者決定是否改為重新連線。
      */
     void load(String url, String contentType, String title) throws IOException {
+        load(url, contentType, title, 0);
+    }
+
+    /** 同上，從 startSeconds 開始播放。 */
+    void load(String url, String contentType, String title, double startSeconds) throws IOException {
         if (!loaded || ended.get() || channel == null || !channel.isOpen() || transportId == null) {
             throw new IOException("目前沒有正在投放的影片");
         }
         loading = true;
         try {
-            loadMedia(url, contentType, title);
+            loadMedia(url, contentType, title, startSeconds);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("投放被中斷");
@@ -141,14 +146,15 @@ final class CastSession implements CastChannel.Listener {
         }
     }
 
-    private void loadMedia(String url, String contentType, String title) throws IOException, InterruptedException {
+    private void loadMedia(String url, String contentType, String title, double startSeconds)
+            throws IOException, InterruptedException {
         loadError = null;
         staleMediaSessionId = mediaSessionId >= 0 ? mediaSessionId : -2;
         CountDownLatch latch = new CountDownLatch(1);
         mediaLoaded = latch;
         int rid = nextId();
         loadRequestId = rid;
-        channel.send(transportId, CastProtocol.NS_MEDIA, CastProtocol.load(rid, url, contentType, title));
+        channel.send(transportId, CastProtocol.NS_MEDIA, CastProtocol.load(rid, url, contentType, title, startSeconds));
         if (!latch.await(LOAD_TIMEOUT_S, TimeUnit.SECONDS)) {
             throw new IOException("電視沒有開始播放（等候逾時），請確認手機與電視在同一個網路");
         }

@@ -59,3 +59,12 @@
   （模擬接收端：啟動時取得音量 50%，調到 30%、靜音、取消靜音皆正確且回報回到 App；原有流程全數通過。JUnit 34 項、vitest 537 項。）
 - [ ] 7.6 實機：拖曳音量、靜音／恢復、用遙控器調音量後面板跟著變。
 
+## 8. 修訂：只聽聲音
+
+- [x] 8.1 `CastProtocol`：`load` 可指定起始位置；`audioOnlyMime`（JUnit）。
+- [x] 8.2 `CastSession`／`TvCastManager`：投放可選只聽聲音；`setAudioOnly` 以目前位置重新載入；狀態含 `audioOnly`。
+- [x] 8.3 `TvCastPlugin`：`cast` 接受 `audioOnly`；新增 `setAudioOnly`。
+- [x] 8.4 `tvCast.ts`、`App.vue`：記住選擇；控制面板「只聽聲音／顯示畫面」切換。
+- [x] 8.5 delta 規格補情境；模擬接收端驗證（LOAD 的 contentType 與 currentTime）；本機與雲端編譯。
+- [ ] 8.6 實機：投放中切換只聽聲音／顯示畫面，位置接續；下次投放沿用選擇。
+

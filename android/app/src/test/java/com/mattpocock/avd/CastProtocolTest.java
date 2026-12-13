@@ -274,4 +274,22 @@ public class CastProtocolTest {
         assertNull(CastProtocol.parseReceiverVolume(new JSONObject("{\"status\":{\"applications\":[]}}")));
         assertNull(CastProtocol.parseReceiverVolume(new JSONObject("{\"status\":{\"volume\":{\"muted\":false}}}")));
     }
+
+    @Test
+    public void loadCanStartFromPosition() throws Exception {
+        JSONObject o = CastProtocol.load(3, "http://h/v.mp4", "audio/mp4", "t", 61.5);
+        assertEquals(61.5, o.getDouble("currentTime"), 0.0001);
+        assertEquals("audio/mp4", o.getJSONObject("media").getString("contentType"));
+        assertEquals(0.0, CastProtocol.load(3, "http://h/v.mp4", "video/mp4", "t").getDouble("currentTime"), 0.0001);
+        assertEquals(0.0, CastProtocol.load(3, "http://h/v.mp4", "video/mp4", "t", -4).getDouble("currentTime"), 0.0001);
+    }
+
+    @Test
+    public void audioOnlyMimeDeclaresVideoAsAudio() {
+        assertEquals("audio/mp4", CastProtocol.audioOnlyMime("video/mp4"));
+        assertEquals("audio/webm", CastProtocol.audioOnlyMime("video/webm"));
+        assertEquals("audio/mp4", CastProtocol.audioOnlyMime("video/x-matroska"));
+        assertEquals("audio/mpeg", CastProtocol.audioOnlyMime("audio/mpeg"));
+        assertEquals("audio/mp4", CastProtocol.audioOnlyMime(null));
+    }
 }
