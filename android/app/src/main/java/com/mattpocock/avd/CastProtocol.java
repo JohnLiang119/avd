@@ -63,6 +63,11 @@ final class CastProtocol {
     }
 
     static JSONObject load(int requestId, String url, String contentType, String title) {
+        return load(requestId, url, contentType, title, 0);
+    }
+
+    /** 載入媒體並從 startSeconds 開始播放（切換「只聽聲音」時接續目前位置）。 */
+    static JSONObject load(int requestId, String url, String contentType, String title, double startSeconds) {
         JSONObject metadata = new JSONObject();
         put(metadata, "metadataType", 0);
         put(metadata, "title", title == null ? "" : title);
@@ -77,8 +82,19 @@ final class CastProtocol {
         put(o, "requestId", requestId);
         put(o, "media", media);
         put(o, "autoplay", true);
-        put(o, "currentTime", 0);
+        put(o, "currentTime", Double.isNaN(startSeconds) ? 0 : Math.max(0, startSeconds));
         return o;
+    }
+
+    /**
+     * 「只聽聲音」時告訴電視的類型：影片檔改宣告為音訊，預設媒體接收器就只播音軌、畫面為黑底加標題
+     * （MiTV-MSSP3 實測 audio/mp4、audio/mpeg 皆可，且可快轉）。本來就是音訊的檔案不變。
+     */
+    static String audioOnlyMime(String mime) {
+        String m = mime == null ? "" : mime.toLowerCase(Locale.ROOT);
+        if (m.startsWith("audio/")) return mime;
+        if (m.equals("video/webm")) return "audio/webm";
+        return "audio/mp4";
     }
 
     /** PLAY／PAUSE／STOP 等需要 mediaSessionId 的媒體指令。 */

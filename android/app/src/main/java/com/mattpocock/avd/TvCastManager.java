@@ -69,6 +69,11 @@ final class TvCastManager {
     /** 電視播放器音量（0–1）；電視尚未回報時為 -1。 */
     private volatile double volumeLevel = -1;
     private volatile boolean muted;
+    /** 只聽聲音：以音訊類型載入影片檔，電視畫面為黑底加標題。 */
+    private volatile boolean audioOnly;
+    /** 目前投放的檔案與其原本類型，供切換「只聽聲音」時重新載入。 */
+    private volatile Uri castUri;
+    private volatile String castMime;
 
     private TvCastManager(Context app) {
         this.app = app;
@@ -88,7 +93,9 @@ final class TvCastManager {
      * 同一台電視已在投放時沿用同一個播放器換片（只送新的 LOAD）：先關閉播放器再立即重新啟動，
      * 電視會因上一個播放器還在關閉而回 SYSTEM_ERROR（v1.0.145 實機回報）。換片失敗才結束舊投放、重新連線。
      */
-    void cast(String targetHost, String name, Uri uri, String mediaTitle, String mime) throws CastFailure {
+    void cast(String targetHost, String name, Uri uri, String mediaTitle, String mime, boolean audioOnlyMode)
+            throws CastFailure {
+        String loadMime = audioOnlyMode ? CastProtocol.audioOnlyMime(mime) : mime;
         CastSession previous = session;
         boolean reuse = previous != null && previous.canReuse() && previous.host().equals(targetHost);
         if (previous != null && !reuse) previous.stop();
@@ -106,12 +113,15 @@ final class TvCastManager {
             playerState = "LOADING";
             currentTime = 0;
             duration = -1;
+            audioOnly = audioOnlyMode;
+            castUri = uri;
+            castMime = mime;
 
             if (reuse && session == previous && previous.canReuse()) {
                 String url = prepareUrl(local, uri, mediaTitle, mime);
                 CastService.start(app, deviceName, title); // 更新通知列的標題
                 try {
-                    previous.load(url, mime, title);
+                    previous.load(url, loadMime, title);
                     active = true;
                     Log.i(TAG, "換片：" + deviceName + "：" + title + " ← " + url);
                     publish(null, false);
@@ -139,7 +149,7 @@ final class TvCastManager {
             cb.owner = s;
             session = s;
             try {
-                s.start(url, mime, title);
+                s.start(url, loadMime, title);
             } catch (IOException e) {
                 if (session != s) {
                     // 啟動途中被 stop() 收掉了
@@ -187,6 +197,28 @@ final class TvCastManager {
         s.resume();
     }
 
+    /**
+     * 切換「只聽聲音／顯示畫面」：同一個檔案以另一種類型、從目前位置重新載入，沿用同一個播放器。
+     */
+    void setAudioOnly(boolean value) throws IOException {
+        synchronized (castLock) {
+            CastSession s = session;
+            Uri uri = castUri;
+            if (s == null || !s.canReuse() || uri == null) throw new IOException("目前沒有正在投放的影片");
+            if (value == audioOnly) return;
+            String local = CastProtocol.pickSameSubnet(CastDiscovery.localAddresses(), s.host());
+            if (local == null) throw new IOException("手機與電視不在同一個網路");
+            double position = Math.max(0, currentTime);
+            String url = prepareUrl(local, uri, title, castMime);
+            String loadMime = value ? CastProtocol.audioOnlyMime(castMime) : castMime;
+            playerState = "LOADING";
+            s.load(url, loadMime, title, position);
+            audioOnly = value;
+            Log.i(TAG, (value ? "改為只聽聲音" : "改為顯示畫面") + "，自 " + position + " 秒接續");
+        }
+        publish(null, false);
+    }
+
     void setVolume(double level) throws IOException {
         CastSession s = session;
         if (s == null) throw new IOException("目前沒有正在投放的影片");
@@ -231,6 +263,7 @@ final class TvCastManager {
             o.put("duration", duration);
             o.put("volume", volumeLevel);
             o.put("muted", muted);
+            o.put("audioOnly", audioOnly);
         } catch (Exception ignored) {
             // put 只在鍵為 null 或數值為 NaN 時失敗，這裡都不會發生
         }

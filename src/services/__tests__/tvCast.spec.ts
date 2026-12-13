@@ -15,6 +15,7 @@ import {
   describePlayerState,
   shouldRediscover,
   castErrorOf,
+  audioOnlyToggleLabel,
   type TvDevice,
 } from '../tvCast';
 
@@ -168,5 +169,12 @@ describe('castErrorOf', () => {
   it('沒有代碼或訊息時仍有可顯示的內容', () => {
     expect(castErrorOf('壞掉了')).toEqual({ code: undefined, message: '壞掉了' });
     expect(castErrorOf({})).toEqual({ code: undefined, message: '未知錯誤' });
+  });
+});
+
+describe('audioOnlyToggleLabel', () => {
+  it('只聽聲音時按鈕改為「顯示畫面」，反之為「只聽聲音」', () => {
+    expect(audioOnlyToggleLabel(true)).toBe('顯示畫面');
+    expect(audioOnlyToggleLabel(false)).toBe('只聽聲音');
   });
 });

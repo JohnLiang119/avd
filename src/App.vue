@@ -1475,7 +1475,7 @@
         <span style="font-size: 11px; color: #64748b; font-variant-numeric: tabular-nums; min-width: 36px; text-align: right;">{{ !castVolumeKnown ? '--' : castStatus.muted ? '靜音' : castVolumePercent + '%' }}</span>
       </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px;">
         <div style="display: flex; gap: 6px;">
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="`倒退 ${CAST_REWIND_SECONDS} 秒`" @click="seekCastBy(-CAST_REWIND_SECONDS)">{{ ACTION_GLYPH.rewind }}</van-button>
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="castStatus.playerState === 'PAUSED' ? '繼續' : '暫停'" @click="toggleCastPause">{{ castStatus.playerState === 'PAUSED' ? ACTION_GLYPH.play : ACTION_GLYPH.pause }}</van-button>
@@ -1483,6 +1483,7 @@
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" title="停止投放" @click="stopTvCast">{{ ACTION_GLYPH.stop }}</van-button>
         </div>
         <div style="display: flex; gap: 6px;">
+          <van-button size="mini" plain :disabled="castStatus.playerState === 'LOADING'" @click="toggleCastAudioOnly">{{ audioOnlyToggleLabel(castStatus.audioOnly) }}</van-button>
           <van-button size="mini" plain :disabled="!castVolumeKnown" @click="toggleCastMute">{{ castStatus.muted ? '取消靜音' : '靜音' }}</van-button>
           <van-button size="mini" plain @click="changeCastTv">換電視</van-button>
         </div>
@@ -2091,7 +2092,7 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import {
   TV_DISCOVER_TIMEOUT_MS, CAST_REWIND_SECONDS, CAST_FORWARD_SECONDS,
   discoverTvs, castToTv, pauseCast, resumeCast, seekCast, stopCast, getCastState, onCastStatus,
-  setCastVolume, setCastMuted, volumeToPercent, percentToVolume,
+  setCastVolume, setCastMuted, volumeToPercent, percentToVolume, setCastAudioOnly, audioOnlyToggleLabel,
   findRememberedTv, sanitizeRememberedTv, formatCastTime, clampSeekTarget, describePlayerState, shouldRediscover, castErrorOf, isValidIpv4,
   type TvDevice, type RememberedTv, type CastStatus,
 } from './services/tvCast';
@@ -6164,6 +6165,9 @@ const rememberedTv = storage.defineSetting<RememberedTv | null>('avd_cast_tv', n
   deserialize: (raw) => sanitizeRememberedTv(raw),
 });
 
+/** 只聽聲音：電視只播聲音、畫面黑底（電視背光無法從外部關閉，改以音訊類型投放）。選擇會被記住。 */
+const castAudioOnly = storage.defineSetting('avd_cast_audio_only', false);
+
 /** 目前的投放狀態；沒有投放時為 null，控制面板據此顯示。 */
 const castStatus = ref<CastStatus | null>(null);
 /** 連線中（啟動電視播放器可能要數秒），期間不接受第二次投放。 */
@@ -6221,6 +6225,7 @@ const startCast = async (task: DownloadTask, tv: RememberedTv) => {
       deviceName: tv.name,
       uri: task.mediaUri!,
       title: task.title || '',
+      audioOnly: castAudioOnly.value,
     });
     rememberedTv.value = { udn: tv.udn, name: tv.name, host: tv.host };
     lastCastTask.value = task;
@@ -6353,6 +6358,20 @@ const toggleCastMute = async () => {
   try {
     await setCastMuted(next);
     if (castStatus.value) castStatus.value = { ...castStatus.value, muted: next };
+  } catch (e) {
+    reportCastFailure(e);
+  }
+};
+
+/** 切換只聽聲音／顯示畫面；電視從目前位置接續播放，並記住這個選擇。 */
+const toggleCastAudioOnly = async () => {
+  const s = castStatus.value;
+  if (!s) return;
+  const next = !s.audioOnly;
+  try {
+    const status = await setCastAudioOnly(next);
+    castAudioOnly.value = next;
+    if (castStatus.value) castStatus.value = { ...castStatus.value, ...status, audioOnly: next };
   } catch (e) {
     reportCastFailure(e);
   }
