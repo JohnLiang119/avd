@@ -150,6 +150,31 @@ public class TvCastPlugin extends Plugin implements TvCastManager.Listener {
         });
     }
 
+    /** 調整電視音量：level 為 0–1；或以 muted 切換靜音（兩者擇一，皆給時都套用）。 */
+    @PluginMethod
+    public void setVolume(PluginCall call) {
+        Double level = call.getDouble("level");
+        Boolean mute = call.getBoolean("muted");
+        if (level == null && mute == null) {
+            call.reject("缺少音量", "INVALID_VOLUME");
+            return;
+        }
+        if (level != null && (level.isNaN() || level.isInfinite())) {
+            call.reject("音量不正確", "INVALID_VOLUME");
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                TvCastManager m = TvCastManager.get(getContext());
+                if (level != null) m.setVolume(level);
+                if (mute != null) m.setMuted(mute);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage(), "CONTROL_FAILED", e);
+            }
+        });
+    }
+
     /** 跳到指定位置；position 為秒。 */
     @PluginMethod
     public void seek(PluginCall call) {

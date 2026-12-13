@@ -113,6 +113,48 @@ final class CastProtocol {
         }
     }
 
+    /** 設定電視播放器的音量（0–1），與用電視遙控器調整相同。送往接收器（receiver-0）。 */
+    static JSONObject setVolume(int requestId, double level) {
+        JSONObject volume = new JSONObject();
+        put(volume, "level", Math.max(0, Math.min(1, level)));
+        JSONObject o = simple("SET_VOLUME");
+        put(o, "requestId", requestId);
+        put(o, "volume", volume);
+        return o;
+    }
+
+    /** 切換靜音；不改變音量大小，取消靜音即回到原本音量。 */
+    static JSONObject setMuted(int requestId, boolean muted) {
+        JSONObject volume = new JSONObject();
+        put(volume, "muted", muted);
+        JSONObject o = simple("SET_VOLUME");
+        put(o, "requestId", requestId);
+        put(o, "volume", volume);
+        return o;
+    }
+
+    /** 電視回報的音量。 */
+    static final class Volume {
+        /** 0–1 */
+        final double level;
+        final boolean muted;
+
+        Volume(double level, boolean muted) {
+            this.level = level;
+            this.muted = muted;
+        }
+    }
+
+    /** 從 RECEIVER_STATUS 取出音量；沒有回報音量時為 null。 */
+    static Volume parseReceiverVolume(JSONObject receiverStatus) {
+        JSONObject status = receiverStatus.optJSONObject("status");
+        JSONObject volume = status == null ? null : status.optJSONObject("volume");
+        if (volume == null) return null;
+        double level = volume.optDouble("level", Double.NaN);
+        if (Double.isNaN(level)) return null;
+        return new Volume(Math.max(0, Math.min(1, level)), volume.optBoolean("muted", false));
+    }
+
     /** 從 RECEIVER_STATUS 找出指定 appId 的 App；不在執行中回傳 null。 */
     static AppInfo findApp(JSONObject receiverStatus, String appId) {
         JSONObject status = receiverStatus.optJSONObject("status");
