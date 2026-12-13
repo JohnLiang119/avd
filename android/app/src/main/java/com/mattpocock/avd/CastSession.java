@@ -33,6 +33,10 @@ final class CastSession implements CastChannel.Listener {
 
         /** 投放結束。error 為 true 時 message 說明原因；使用者按停止時 error 為 false、message 為 null。 */
         void onEnded(boolean error, String message);
+
+        /** 電視回報音量（啟動時，以及音量被手機或遙控器改變時）。 */
+        default void onVolume(CastProtocol.Volume volume) {
+        }
     }
 
     private final String host;
@@ -159,6 +163,22 @@ final class CastSession implements CastChannel.Listener {
         sendMedia("PLAY");
     }
 
+    /** 設定電視播放器的音量（0–1）。 */
+    void setVolume(double level) throws IOException {
+        sendReceiver(CastProtocol.setVolume(nextId(), level));
+    }
+
+    void setMuted(boolean muted) throws IOException {
+        sendReceiver(CastProtocol.setMuted(nextId(), muted));
+    }
+
+    private void sendReceiver(JSONObject message) throws IOException {
+        if (channel == null || !channel.isOpen() || ended.get()) {
+            throw new IOException("目前沒有正在投放的影片");
+        }
+        channel.send(CastProtocol.RECEIVER_ID, CastProtocol.NS_RECEIVER, message);
+    }
+
     /** 跳到指定位置（秒）。 */
     void seek(double positionSeconds) throws IOException {
         if (channel == null || !channel.isOpen() || transportId == null || mediaSessionId < 0) {
@@ -206,6 +226,8 @@ final class CastSession implements CastChannel.Listener {
         String type = payload.optString("type");
         if (CastProtocol.NS_RECEIVER.equals(namespace)) {
             if ("RECEIVER_STATUS".equals(type)) {
+                CastProtocol.Volume volume = CastProtocol.parseReceiverVolume(payload);
+                if (volume != null && !ended.get()) callback.onVolume(volume);
                 CastProtocol.AppInfo app = CastProtocol.findApp(payload, CastProtocol.DEFAULT_MEDIA_RECEIVER);
                 if (launched.getCount() > 0) {
                     if (app != null) {

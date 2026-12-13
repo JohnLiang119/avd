@@ -241,4 +241,37 @@ public class CastProtocolTest {
     public void seekNeverGoesNegative() throws Exception {
         assertEquals(0.0, CastProtocol.seek(1, 1, -3).getDouble("currentTime"), 0.0001);
     }
+
+    @Test
+    public void setVolumeGoesToReceiverWithClampedLevel() throws Exception {
+        JSONObject o = CastProtocol.setVolume(5, 0.35);
+        assertEquals("SET_VOLUME", o.getString("type"));
+        assertEquals(5, o.getInt("requestId"));
+        assertEquals(0.35, o.getJSONObject("volume").getDouble("level"), 0.0001);
+        assertFalse("只改音量大小，不碰靜音", o.getJSONObject("volume").has("muted"));
+        assertEquals(1.0, CastProtocol.setVolume(1, 1.7).getJSONObject("volume").getDouble("level"), 0.0001);
+        assertEquals(0.0, CastProtocol.setVolume(1, -0.2).getJSONObject("volume").getDouble("level"), 0.0001);
+    }
+
+    @Test
+    public void setMutedOnlyTouchesMuted() throws Exception {
+        JSONObject v = CastProtocol.setMuted(2, true).getJSONObject("volume");
+        assertTrue(v.getBoolean("muted"));
+        assertFalse("不改變音量大小", v.has("level"));
+    }
+
+    @Test
+    public void parsesReceiverVolume() throws Exception {
+        CastProtocol.Volume v = CastProtocol.parseReceiverVolume(new JSONObject(
+                "{\"type\":\"RECEIVER_STATUS\",\"status\":{\"volume\":{\"level\":0.6,\"muted\":true,\"controlType\":\"attenuation\"}}}"));
+        assertNotNull(v);
+        assertEquals(0.6, v.level, 0.0001);
+        assertTrue(v.muted);
+    }
+
+    @Test
+    public void receiverStatusWithoutVolumeGivesNull() throws Exception {
+        assertNull(CastProtocol.parseReceiverVolume(new JSONObject("{\"status\":{\"applications\":[]}}")));
+        assertNull(CastProtocol.parseReceiverVolume(new JSONObject("{\"status\":{\"volume\":{\"muted\":false}}}")));
+    }
 }

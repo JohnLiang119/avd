@@ -66,6 +66,9 @@ final class TvCastManager {
     private volatile String playerState = "";
     private volatile double currentTime;
     private volatile double duration = -1;
+    /** 電視播放器音量（0–1）；電視尚未回報時為 -1。 */
+    private volatile double volumeLevel = -1;
+    private volatile boolean muted;
 
     private TvCastManager(Context app) {
         this.app = app;
@@ -126,6 +129,8 @@ final class TvCastManager {
             }
 
             String url = prepareUrl(local, uri, mediaTitle, mime);
+            volumeLevel = -1; // 新連線：等電視回報
+            muted = false;
             // 先進前景：連線與載入可能要數秒，期間畫面被關掉也不該中斷
             CastService.start(app, deviceName, title);
 
@@ -182,6 +187,21 @@ final class TvCastManager {
         s.resume();
     }
 
+    void setVolume(double level) throws IOException {
+        CastSession s = session;
+        if (s == null) throw new IOException("目前沒有正在投放的影片");
+        double clamped = Math.max(0, Math.min(1, level));
+        s.setVolume(clamped);
+        volumeLevel = clamped;
+    }
+
+    void setMuted(boolean value) throws IOException {
+        CastSession s = session;
+        if (s == null) throw new IOException("目前沒有正在投放的影片");
+        s.setMuted(value);
+        muted = value;
+    }
+
     void seek(double positionSeconds) throws IOException {
         CastSession s = session;
         if (s == null) throw new IOException("目前沒有正在投放的影片");
@@ -209,6 +229,8 @@ final class TvCastManager {
             o.put("playerState", playerState);
             o.put("currentTime", currentTime);
             o.put("duration", duration);
+            o.put("volume", volumeLevel);
+            o.put("muted", muted);
         } catch (Exception ignored) {
             // put 只在鍵為 null 或數值為 NaN 時失敗，這裡都不會發生
         }
@@ -257,6 +279,14 @@ final class TvCastManager {
             currentTime = s.currentTime;
             if (s.duration >= 0) duration = s.duration;
             publish(null, false);
+        }
+
+        @Override
+        public void onVolume(CastProtocol.Volume v) {
+            if (session != owner) return;
+            volumeLevel = v.level;
+            muted = v.muted;
+            if (active) publish(null, false);
         }
 
         @Override

@@ -10,6 +10,8 @@ import {
   sanitizeRememberedTv,
   formatCastTime,
   clampSeekTarget,
+  volumeToPercent,
+  percentToVolume,
   describePlayerState,
   shouldRediscover,
   castErrorOf,
@@ -113,6 +115,25 @@ describe('clampSeekTarget', () => {
   it('片長未知時只擋下負數', () => {
     expect(clampSeekTarget(500, -1)).toBe(500);
     expect(clampSeekTarget(Number.NaN, 100)).toBe(0);
+  });
+});
+
+describe('音量換算', () => {
+  it('0–1 轉成整數百分比', () => {
+    expect(volumeToPercent(0.456)).toBe(46);
+    expect(volumeToPercent(0)).toBe(0);
+    expect(volumeToPercent(1)).toBe(100);
+  });
+
+  it('電視尚未回報音量時為 -1', () => {
+    expect(volumeToPercent(-1)).toBe(-1);
+    expect(volumeToPercent(Number.NaN)).toBe(-1);
+  });
+
+  it('百分比轉回 0–1，超出範圍時夾住', () => {
+    expect(percentToVolume(35)).toBeCloseTo(0.35);
+    expect(percentToVolume(150)).toBe(1);
+    expect(percentToVolume(-5)).toBe(0);
   });
 });
 

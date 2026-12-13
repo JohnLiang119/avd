@@ -38,6 +38,9 @@ export interface CastStatus {
   currentTime: number;
   /** 秒；未知為 -1 */
   duration: number;
+  /** 電視播放器音量 0–1；電視尚未回報時為 -1 */
+  volume: number;
+  muted: boolean;
   /** 投放結束時為 true（播完、電視端關閉、斷線、出錯） */
   ended?: boolean;
   error?: boolean;
@@ -125,6 +128,18 @@ export function clampSeekTarget(target: number, duration: number): number {
   return target;
 }
 
+/** 音量（0–1）轉成整數百分比；未知（負數或非數字）為 -1。 */
+export function volumeToPercent(level: number): number {
+  if (!Number.isFinite(level) || level < 0) return -1;
+  return Math.round(Math.min(1, level) * 100);
+}
+
+/** 百分比轉成送給電視的音量（0–1），超出範圍時夾住。 */
+export function percentToVolume(percent: number): number {
+  if (!Number.isFinite(percent)) return 0;
+  return Math.max(0, Math.min(100, percent)) / 100;
+}
+
 /** 播放狀態的中文說明。 */
 export function describePlayerState(state: string): string {
   switch (state) {
@@ -164,6 +179,8 @@ function toStatus(data: any): CastStatus {
     playerState: String(data?.playerState ?? ''),
     currentTime: Number(data?.currentTime ?? 0),
     duration: Number(data?.duration ?? -1),
+    volume: Number(data?.volume ?? -1),
+    muted: Boolean(data?.muted),
   };
   if (data?.ended) status.ended = true;
   if (data?.error) status.error = true;
@@ -201,6 +218,16 @@ export async function pauseCast(): Promise<void> {
 
 export async function resumeCast(): Promise<void> {
   await TvCastPlugin.resume();
+}
+
+/** 設定電視音量（0–1）。 */
+export async function setCastVolume(level: number): Promise<void> {
+  await TvCastPlugin.setVolume({ level });
+}
+
+/** 切換靜音（不改變音量大小）。 */
+export async function setCastMuted(muted: boolean): Promise<void> {
+  await TvCastPlugin.setVolume({ muted });
 }
 
 /** 跳到指定位置（秒）。 */

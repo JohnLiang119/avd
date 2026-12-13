@@ -49,3 +49,13 @@
 - [x] 6.5 delta 規格補「倒退、前進與拖曳進度」；模擬接收端驗證 SEEK；本機與雲端編譯。
 - [ ] 6.6 實機：倒退、前進、拖曳進度。
 
+## 7. 修訂：音量控制
+
+- [x] 7.1 `CastProtocol.setVolume`／`setMuted`／`parseReceiverVolume` 與 JUnit。
+- [x] 7.2 `CastSession` 解析 RECEIVER_STATUS 的音量並回報、`setVolume`／`setMuted`；`TvCastManager` 狀態含音量；`TvCastPlugin.setVolume`。
+- [x] 7.3 `tvCast.ts`：`setCastVolume`、狀態型別與純函式（音量百分比換算），含 vitest（靜音鈕以文字標示，與「換電視」相同，不新增字元）。
+- [x] 7.4 `App.vue`：控制面板加音量條與靜音鈕。
+- [x] 7.5 delta 規格補「調整音量」；模擬接收端驗證；本機與雲端編譯。
+  （模擬接收端：啟動時取得音量 50%，調到 30%、靜音、取消靜音皆正確且回報回到 App；原有流程全數通過。JUnit 34 項、vitest 537 項。）
+- [ ] 7.6 實機：拖曳音量、靜音／恢復、用遙控器調音量後面板跟著變。
+

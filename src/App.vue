@@ -1423,7 +1423,7 @@
     </van-popup>
 
     <!-- 投放控制面板：投放進行中時固定在畫面底部，關掉 App 再回來也會取回狀態 -->
-    <div v-if="castStatus && castStatus.active" style="height: 140px;" aria-hidden="true"></div>
+    <div v-if="castStatus && castStatus.active" style="height: 178px;" aria-hidden="true"></div>
     <div
       v-if="castStatus && castStatus.active"
       style="position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 1500; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12); padding: 10px 12px;"
@@ -1454,6 +1454,27 @@
         <span style="font-size: 11px; color: #64748b; font-variant-numeric: tabular-nums; min-width: 36px; text-align: right;">{{ formatCastTime(castStatus.duration) }}</span>
       </div>
 
+      <!-- 音量：調的是電視播放器的音量（與遙控器相同）；電視尚未回報音量時停用 -->
+      <div style="display: flex; align-items: center; gap: 10px; margin-top: 8px;">
+        <span style="font-size: 11px; color: #64748b; min-width: 36px;">音量</span>
+        <div style="flex: 1;" :style="{ opacity: castStatus.muted ? 0.45 : 1 }">
+          <van-slider
+            :model-value="castVolumePercent"
+            :min="0"
+            :max="100"
+            :step="5"
+            :disabled="!castVolumeKnown"
+            bar-height="3px"
+            button-size="14px"
+            active-color="#64748b"
+            inactive-color="#e2e8f0"
+            @update:model-value="onCastVolumeInput"
+            @change="onCastVolumeChange"
+          />
+        </div>
+        <span style="font-size: 11px; color: #64748b; font-variant-numeric: tabular-nums; min-width: 36px; text-align: right;">{{ !castVolumeKnown ? '--' : castStatus.muted ? '靜音' : castVolumePercent + '%' }}</span>
+      </div>
+
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px;">
         <div style="display: flex; gap: 6px;">
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="`倒退 ${CAST_REWIND_SECONDS} 秒`" @click="seekCastBy(-CAST_REWIND_SECONDS)">{{ ACTION_GLYPH.rewind }}</van-button>
@@ -1461,7 +1482,10 @@
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" :title="`前進 ${CAST_FORWARD_SECONDS} 秒`" @click="seekCastBy(CAST_FORWARD_SECONDS)">{{ ACTION_GLYPH.forward }}</van-button>
           <van-button size="mini" :style="GLYPH_BUTTON_STYLE" title="停止投放" @click="stopTvCast">{{ ACTION_GLYPH.stop }}</van-button>
         </div>
-        <van-button size="mini" plain @click="changeCastTv">換電視</van-button>
+        <div style="display: flex; gap: 6px;">
+          <van-button size="mini" plain :disabled="!castVolumeKnown" @click="toggleCastMute">{{ castStatus.muted ? '取消靜音' : '靜音' }}</van-button>
+          <van-button size="mini" plain @click="changeCastTv">換電視</van-button>
+        </div>
       </div>
     </div>
 
@@ -2067,6 +2091,7 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import {
   TV_DISCOVER_TIMEOUT_MS, CAST_REWIND_SECONDS, CAST_FORWARD_SECONDS,
   discoverTvs, castToTv, pauseCast, resumeCast, seekCast, stopCast, getCastState, onCastStatus,
+  setCastVolume, setCastMuted, volumeToPercent, percentToVolume,
   findRememberedTv, sanitizeRememberedTv, formatCastTime, clampSeekTarget, describePlayerState, shouldRediscover, castErrorOf, isValidIpv4,
   type TvDevice, type RememberedTv, type CastStatus,
 } from './services/tvCast';
@@ -6292,6 +6317,42 @@ const toggleCastPause = async () => {
     else await resumeCast();
     // 先反映在畫面上，電視的狀態回報隨後會校正
     castStatus.value = { ...s, playerState: pausing ? 'PAUSED' : 'PLAYING' };
+  } catch (e) {
+    reportCastFailure(e);
+  }
+};
+
+/** 拖曳音量條期間的百分比；沒在拖時為 null，音量條跟著電視回報的音量走（遙控器調整也會反映）。 */
+const castVolumeDraft = ref<number | null>(null);
+const castVolumeKnown = computed(() => volumeToPercent(castStatus.value?.volume ?? -1) >= 0);
+const castVolumePercent = computed(() => {
+  if (castVolumeDraft.value !== null) return castVolumeDraft.value;
+  return Math.max(0, volumeToPercent(castStatus.value?.volume ?? -1));
+});
+
+const onCastVolumeInput = (value: number) => {
+  castVolumeDraft.value = value;
+};
+
+const onCastVolumeChange = async (value: number) => {
+  castVolumeDraft.value = value;
+  const level = percentToVolume(value);
+  try {
+    await setCastVolume(level);
+    if (castStatus.value) castStatus.value = { ...castStatus.value, volume: level };
+  } catch (e) {
+    reportCastFailure(e);
+  }
+  castVolumeDraft.value = null;
+};
+
+const toggleCastMute = async () => {
+  const s = castStatus.value;
+  if (!s) return;
+  const next = !s.muted;
+  try {
+    await setCastMuted(next);
+    if (castStatus.value) castStatus.value = { ...castStatus.value, muted: next };
   } catch (e) {
     reportCastFailure(e);
   }
