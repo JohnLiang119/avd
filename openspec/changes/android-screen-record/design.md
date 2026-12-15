@@ -19,3 +19,12 @@ API 29+ 以 `MediaStore.Video` 寫入 `Movies/AVD`，錄製期間 `IS_PENDING=1`
 ### D5 停止即使失敗也要收尾
 `MediaRecorder.stop()` 在幾乎沒有畫面時會拋 RuntimeException（錄得太短）。此時刪除該檔並回報「錄影時間太短」，
 不留下壞檔；所有資源（VirtualDisplay、MediaRecorder、MediaProjection）一律在 finally 釋放，服務隨之結束。
+
+### D6 開始倒數在服務內進行
+授權視窗關閉後，服務先以「即將開始」通知進入前景，倒數結束才 `getMediaProjection` 並開始錄影；
+倒數中按停止（通知的「取消」或主畫面按鈕）MUST 放棄且不產生任何檔案。
+倒數狀態（`countdown`、`startsAt`）由原生端回報，前端據此顯示「倒數 N」。
+
+### D7 時長上限由服務計時
+上限以主執行緒 Handler 延遲任務實作，在開始錄影成功後才排程；任何結束路徑（手動停止、被系統停止、失敗）都要取消該任務。
+時間到走與手動停止相同的收尾流程，狀態附 `autoStopped=true`。原生端再夾一次範圍（上限 0–12 小時、倒數 0–30 秒），不信任前端傳值。

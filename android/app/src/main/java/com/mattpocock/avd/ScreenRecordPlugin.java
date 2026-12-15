@@ -71,7 +71,7 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
 
     @PluginMethod
     public void start(PluginCall call) {
-        if (ScreenRecordManager.get().isRecording()) {
+        if (ScreenRecordManager.get().isActive()) {
             call.reject("已經在錄影", "ALREADY_RECORDING");
             return;
         }
@@ -113,7 +113,10 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
             call.reject("已取消", "CANCELLED");
             return;
         }
-        ScreenRecordService.start(getContext(), result.getResultCode(), data);
+        // 時間控制參數（前端設定）：時長上限秒數（0＝不限）與開始倒數秒數；原生端再夾一次範圍
+        int maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(call.getInt("maxDurationSec", 0));
+        int delaySec = ScreenRecordProfile.clampDelaySec(call.getInt("delaySec", 0));
+        ScreenRecordService.start(getContext(), result.getResultCode(), data, maxDurationSec, delaySec);
         // 實際開始與否由 recordStatus 事件通知；這裡只表示授權已交給錄影服務
         call.resolve();
     }

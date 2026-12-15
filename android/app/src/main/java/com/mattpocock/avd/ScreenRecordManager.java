@@ -22,6 +22,9 @@ final class ScreenRecordManager {
     private boolean recording;
     private long startedAtMs;
     private String fileName = "";
+    private boolean countdown;
+    private long startsAtMs;
+    private int maxDurationSec;
 
     private ScreenRecordManager() {}
 
@@ -37,18 +40,41 @@ final class ScreenRecordManager {
         return recording;
     }
 
-    synchronized void onStarted(String name) {
+    /** 錄影進行中或倒數中（都不可再開始，且都能被停止）。 */
+    synchronized boolean isActive() {
+        return recording || countdown;
+    }
+
+    /** 授權後、正式開始前的倒數。 */
+    synchronized void onCountdown(long startsAt) {
+        countdown = true;
+        startsAtMs = startsAt;
+        publish(statusJson());
+    }
+
+    /** 倒數中被取消：沒有任何檔案產生。 */
+    synchronized void onCancelled() {
+        countdown = false;
+        recording = false;
+        publish(statusJson());
+    }
+
+    synchronized void onStarted(String name, int maxSec) {
+        countdown = false;
         recording = true;
         startedAtMs = System.currentTimeMillis();
         fileName = name;
+        maxDurationSec = maxSec;
         publish(statusJson());
     }
 
     /** 錄影結束（成功存檔）。location 是給人看的位置，例如 Movies/AVD。 */
-    synchronized void onSaved(String name, String uri, String location) {
+    synchronized void onSaved(String name, String uri, String location, boolean autoStopped) {
         recording = false;
+        countdown = false;
         JSONObject o = statusJson();
         put(o, "saved", true);
+        put(o, "autoStopped", autoStopped);
         put(o, "fileName", name);
         put(o, "uri", uri == null ? "" : uri);
         put(o, "location", location);
@@ -58,6 +84,7 @@ final class ScreenRecordManager {
     /** 錄影失敗或被迫結束且沒有可用檔案。 */
     synchronized void onFailed(String message) {
         recording = false;
+        countdown = false;
         JSONObject o = statusJson();
         put(o, "error", true);
         put(o, "message", message);
@@ -67,6 +94,9 @@ final class ScreenRecordManager {
     synchronized JSONObject statusJson() {
         JSONObject o = new JSONObject();
         put(o, "recording", recording);
+        put(o, "countdown", countdown);
+        put(o, "startsAt", countdown ? startsAtMs : 0);
+        put(o, "maxDurationSec", recording ? maxDurationSec : 0);
         put(o, "startedAt", recording ? startedAtMs : 0);
         put(o, "fileName", recording ? fileName : "");
         return o;

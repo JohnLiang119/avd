@@ -17,7 +17,24 @@ final class ScreenRecordProfile {
     private static final int MIN_BIT_RATE = 2_000_000;
     private static final int MAX_BIT_RATE = 16_000_000;
 
+    /** 時長上限的天花板（12 小時）；0 代表不限。 */
+    static final int MAX_DURATION_CEILING_SEC = 12 * 3600;
+    /** 開始倒數的天花板（30 秒）。 */
+    static final int MAX_DELAY_CEILING_SEC = 30;
+
     private ScreenRecordProfile() {}
+
+    /** 時長上限（秒）：負數與 0 視為不限（0），過大夾在 12 小時。 */
+    static int clampMaxDurationSec(int seconds) {
+        if (seconds <= 0) return 0;
+        return Math.min(seconds, MAX_DURATION_CEILING_SEC);
+    }
+
+    /** 開始倒數（秒）：負數視為 0，過大夾在 30 秒。 */
+    static int clampDelaySec(int seconds) {
+        if (seconds <= 0) return 0;
+        return Math.min(seconds, MAX_DELAY_CEILING_SEC);
+    }
 
     /**
      * 依螢幕實際像素算出輸出寬高：長邊不超過 {@link #MAX_LONG_SIDE}，且兩邊皆為偶數
