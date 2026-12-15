@@ -1077,18 +1077,42 @@
             螢幕錄影
           </p>
           <van-cell-group inset style="margin: 0; border: 1px solid #e2e8f0;">
-            <van-cell title="時長上限" label="時間到自動停止並存檔" center>
+            <van-cell title="時長上限" label="輸入分鐘數，時間到自動停止並存檔；0 或留空＝不限（最多 720）" center>
               <template #right-icon>
-                <select v-model.number="recordMaxMinutes" aria-label="錄影時長上限" style="font-size: 14px; padding: 4px 6px;">
-                  <option v-for="m in RECORD_MAX_MINUTES_OPTIONS" :key="m" :value="m">{{ describeMaxMinutes(m) }}</option>
-                </select>
+                <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #64748b;">
+                  <input
+                    v-model.number="recordMaxMinutes"
+                    type="number"
+                    inputmode="numeric"
+                    min="0"
+                    :max="RECORD_MAX_MINUTES_LIMIT"
+                    step="1"
+                    placeholder="不限"
+                    aria-label="錄影時長上限（分鐘）"
+                    style="width: 64px; font-size: 14px; padding: 4px 6px; text-align: right;"
+                    @blur="recordMaxMinutes = sanitizeMaxMinutes(recordMaxMinutes)"
+                  />
+                  分鐘
+                </span>
               </template>
             </van-cell>
-            <van-cell title="開始倒數" label="授權後等幾秒再開錄，方便切到要錄的畫面" center>
+            <van-cell title="開始倒數" label="輸入秒數，授權後等這麼久再開錄；0 或留空＝立即（最多 30）" center>
               <template #right-icon>
-                <select v-model.number="recordDelaySec" aria-label="錄影開始倒數" style="font-size: 14px; padding: 4px 6px;">
-                  <option v-for="d in RECORD_DELAY_SECONDS_OPTIONS" :key="d" :value="d">{{ describeDelaySeconds(d) }}</option>
-                </select>
+                <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #64748b;">
+                  <input
+                    v-model.number="recordDelaySec"
+                    type="number"
+                    inputmode="numeric"
+                    min="0"
+                    :max="RECORD_DELAY_SECONDS_LIMIT"
+                    step="1"
+                    placeholder="立即"
+                    aria-label="錄影開始倒數（秒）"
+                    style="width: 64px; font-size: 14px; padding: 4px 6px; text-align: right;"
+                    @blur="recordDelaySec = sanitizeDelaySeconds(recordDelaySec)"
+                  />
+                  秒
+                </span>
               </template>
             </van-cell>
           </van-cell-group>
@@ -2252,10 +2276,10 @@ import { createStorage } from './composables/useStorage';
 import { useScreenRecorder } from './composables/useScreenRecorder';
 import { useAndroidScreenRecord } from './composables/useAndroidScreenRecord';
 import {
-  RECORD_MAX_MINUTES_OPTIONS,
-  RECORD_DELAY_SECONDS_OPTIONS,
-  describeMaxMinutes,
-  describeDelaySeconds,
+  RECORD_MAX_MINUTES_LIMIT,
+  RECORD_DELAY_SECONDS_LIMIT,
+  sanitizeMaxMinutes,
+  sanitizeDelaySeconds,
 } from './services/screenRecordAndroid';
 import { LocalStorageAdapter, TauriStoreAdapter, localStorageLegacyFallback } from './composables/storageAdapters';
 import {

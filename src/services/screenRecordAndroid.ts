@@ -35,24 +35,34 @@ export interface RecordStatus {
 /** 外掛拒絕時的代碼。 */
 export type RecordErrorCode = 'CANCELLED' | 'ALREADY_RECORDING' | 'UNSUPPORTED' | string;
 
-/** 時長上限的選項（分鐘）；0＝不限。 */
-export const RECORD_MAX_MINUTES_OPTIONS = [0, 1, 5, 10, 30, 60, 120] as const;
+/** 時長上限的輸入範圍（分鐘）；0＝不限。上限 12 小時，與原生端的天花板一致。 */
+export const RECORD_MAX_MINUTES_LIMIT = 720;
 
-/** 開始倒數的選項（秒）；0＝按下授權後立即開始。 */
-export const RECORD_DELAY_SECONDS_OPTIONS = [0, 3, 5, 10] as const;
+/** 開始倒數的輸入範圍（秒）；0＝授權後立即開始。與原生端的天花板一致。 */
+export const RECORD_DELAY_SECONDS_LIMIT = 30;
 
-/** 設定值若不在選項內（舊資料、被改壞）一律視為 0，不讓壞值影響錄影。 */
-function sanitizeOption(value: unknown, options: readonly number[]): number {
+/**
+ * 把使用者輸入轉成 0～limit 的整數。
+ *
+ * 空白、非數字、負數視為 0（不限／立即）；小數無條件捨去；超過範圍夾在上限，
+ * 不讓輸入錯誤變成「永遠錄不完」或被原生端拒絕。
+ */
+function sanitizeInput(value: unknown, limit: number): number {
+  if (value === null || value === undefined || value === '') return 0;
   const n = Number(value);
-  return Number.isInteger(n) && options.includes(n) ? n : 0;
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(limit, Math.floor(n));
 }
 
+/** 時長上限（分鐘）。大於 0 但不到 1 的輸入（如 0.5）算 1 分鐘，免得被當成「不限」。 */
 export function sanitizeMaxMinutes(value: unknown): number {
-  return sanitizeOption(value, RECORD_MAX_MINUTES_OPTIONS);
+  const n = Number(value);
+  if (Number.isFinite(n) && n > 0 && n < 1) return 1;
+  return sanitizeInput(value, RECORD_MAX_MINUTES_LIMIT);
 }
 
 export function sanitizeDelaySeconds(value: unknown): number {
-  return sanitizeOption(value, RECORD_DELAY_SECONDS_OPTIONS);
+  return sanitizeInput(value, RECORD_DELAY_SECONDS_LIMIT);
 }
 
 /** 傳給原生 `start` 的時間控制參數（秒）。 */
@@ -61,17 +71,6 @@ export function buildStartOptions(maxMinutes: unknown, delaySec: unknown): { max
     maxDurationSec: sanitizeMaxMinutes(maxMinutes) * 60,
     delaySec: sanitizeDelaySeconds(delaySec),
   };
-}
-
-/** 設定選單上的文字：0 分鐘為「不限」，整小時顯示「N 小時」。 */
-export function describeMaxMinutes(minutes: number): string {
-  if (!minutes) return '不限';
-  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60} 小時`;
-  return `${minutes} 分鐘`;
-}
-
-export function describeDelaySeconds(seconds: number): string {
-  return seconds ? `${seconds} 秒` : '立即開始';
 }
 
 /**
