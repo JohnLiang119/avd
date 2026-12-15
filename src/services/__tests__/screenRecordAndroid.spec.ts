@@ -6,8 +6,6 @@ import {
   sanitizeMaxMinutes,
   sanitizeDelaySeconds,
   buildStartOptions,
-  describeMaxMinutes,
-  describeDelaySeconds,
   isUserCancelled,
   type RecordStatus,
 } from '../screenRecordAndroid';
@@ -71,33 +69,34 @@ describe('倒數中的按鈕文字', () => {
 });
 
 describe('時間控制設定', () => {
-  it('合法選項原樣保留', () => {
-    expect(sanitizeMaxMinutes(30)).toBe(30);
-    expect(sanitizeMaxMinutes('10')).toBe(10);
-    expect(sanitizeDelaySeconds(5)).toBe(5);
+  it('合法輸入原樣保留（數字或數字字串）', () => {
+    expect(sanitizeMaxMinutes(17)).toBe(17);
+    expect(sanitizeMaxMinutes('45')).toBe(45);
+    expect(sanitizeDelaySeconds(7)).toBe(7);
   });
-  it('不在選項內、負數、NaN、非整數一律視為 0', () => {
-    expect(sanitizeMaxMinutes(7)).toBe(0);
-    expect(sanitizeMaxMinutes(-5)).toBe(0);
-    expect(sanitizeMaxMinutes(NaN)).toBe(0);
-    expect(sanitizeMaxMinutes(1.5)).toBe(0);
-    expect(sanitizeMaxMinutes(undefined)).toBe(0);
-    expect(sanitizeDelaySeconds(4)).toBe(0);
-    expect(sanitizeDelaySeconds('abc')).toBe(0);
+  it('空白、非數字、負數、0 視為 0（不限／立即）', () => {
+    for (const v of ['', null, undefined, 'abc', NaN, -5, 0, '0']) {
+      expect(sanitizeMaxMinutes(v)).toBe(0);
+      expect(sanitizeDelaySeconds(v)).toBe(0);
+    }
+  });
+  it('小數無條件捨去，但時長不到 1 分鐘的正數算 1 分鐘', () => {
+    expect(sanitizeMaxMinutes(2.9)).toBe(2);
+    expect(sanitizeMaxMinutes(0.5)).toBe(1);
+    expect(sanitizeDelaySeconds(2.9)).toBe(2);
+  });
+  it('超過範圍時夾在上限（時長 12 小時、倒數 30 秒）', () => {
+    expect(sanitizeMaxMinutes(720)).toBe(720);
+    expect(sanitizeMaxMinutes(99999)).toBe(720);
+    expect(sanitizeDelaySeconds(30)).toBe(30);
+    expect(sanitizeDelaySeconds(100)).toBe(30);
   });
   it('buildStartOptions：分鐘轉成秒，倒數維持秒', () => {
-    expect(buildStartOptions(5, 3)).toEqual({ maxDurationSec: 300, delaySec: 3 });
+    expect(buildStartOptions(17, 7)).toEqual({ maxDurationSec: 1020, delaySec: 7 });
     expect(buildStartOptions(0, 0)).toEqual({ maxDurationSec: 0, delaySec: 0 });
-    expect(buildStartOptions(120, 10)).toEqual({ maxDurationSec: 7200, delaySec: 10 });
-    expect(buildStartOptions(undefined, undefined)).toEqual({ maxDurationSec: 0, delaySec: 0 });
-  });
-  it('選單文字', () => {
-    expect(describeMaxMinutes(0)).toBe('不限');
-    expect(describeMaxMinutes(5)).toBe('5 分鐘');
-    expect(describeMaxMinutes(60)).toBe('1 小時');
-    expect(describeMaxMinutes(120)).toBe('2 小時');
-    expect(describeDelaySeconds(0)).toBe('立即開始');
-    expect(describeDelaySeconds(3)).toBe('3 秒');
+    expect(buildStartOptions(720, 30)).toEqual({ maxDurationSec: 43200, delaySec: 30 });
+    expect(buildStartOptions('', undefined)).toEqual({ maxDurationSec: 0, delaySec: 0 });
+    expect(buildStartOptions(99999, 99)).toEqual({ maxDurationSec: 43200, delaySec: 30 });
   });
 });
 

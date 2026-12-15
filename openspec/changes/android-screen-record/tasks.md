@@ -16,8 +16,10 @@
 
 - [x] 2b.1 `ScreenRecordProfile`：`clampMaxDurationSec`、`clampDelaySec` 與 JUnit。
 - [x] 2b.2 `ScreenRecordManager`／`ScreenRecordService`／`ScreenRecordPlugin`：倒數狀態、倒數內取消、時長上限自動停止、`autoStopped`。
-- [x] 2b.3 前端：設定選項與純函式（`sanitize*`、`buildStartOptions`、倒數按鈕文字）、偏好設定「螢幕錄影」區塊、vitest。
+- [x] 2b.3 前端：輸入欄與純函式（自由輸入，不再是固定選項）（`sanitize*`、`buildStartOptions`、倒數按鈕文字）、偏好設定「螢幕錄影」區塊、vitest。
 - [x] 2b.4 驗證、進版（v1.0.151）、雲端編譯、合併。
+
+- [ ] 2b.5 設定改為自由輸入分鐘數／秒數（v1.0.152）：驗證、進版、雲端編譯、合併。
 
 ## 3. 驗證與發布
 
