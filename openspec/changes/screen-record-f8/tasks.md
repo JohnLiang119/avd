@@ -14,5 +14,5 @@
 ## 3. 驗證與發布
 
 - [x] 3.1 `npm test`、`npx vue-tsc --noEmit`、`npm run build`。
-- [ ] 3.2 修改了 Rust：以開發分支手動觸發 `release.yml`（只編譯）確認 APK 與 MSI。
+- [x] 3.2 修改了 Rust：以開發分支手動觸發 `release.yml`（只編譯）確認 APK 與 MSI。
 - [ ] 3.3 進版、PR、合併、確認 Release 含 APK 與 MSI。
