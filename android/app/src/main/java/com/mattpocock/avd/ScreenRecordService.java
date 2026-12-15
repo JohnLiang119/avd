@@ -52,6 +52,8 @@ public class ScreenRecordService extends Service {
     private static final String ACTION_STOP = "com.mattpocock.avd.screenrecord.STOP";
     private static final String EXTRA_RESULT_CODE = "resultCode";
     private static final String EXTRA_DATA = "data";
+    private static final String EXTRA_MAX_SEC = "maxDurationSec";
+    private static final String EXTRA_DELAY_SEC = "delaySec";
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -64,12 +66,20 @@ public class ScreenRecordService extends Service {
     private File outputFile; // API 24–28 的檔案
     private String outputName = "";
     private boolean recording;
+    /** 授權後等待倒數結束、尚未開始錄影。 */
+    private boolean countingDown;
+    private boolean autoStopped;
+    private int maxDurationSec;
+    private Runnable pendingBegin;
+    private Runnable autoStopTask;
 
-    static void start(Context context, int resultCode, Intent data) {
+    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec) {
         Intent intent = new Intent(context, ScreenRecordService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
         intent.putExtra(EXTRA_DATA, data);
+        intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.clampMaxDurationSec(maxDurationSec));
+        intent.putExtra(EXTRA_DELAY_SEC, ScreenRecordProfile.clampDelaySec(delaySec));
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -83,7 +93,7 @@ public class ScreenRecordService extends Service {
     }
 
     static void stop(Context context) {
-        if (!ScreenRecordManager.get().isRecording()) return;
+        if (!ScreenRecordManager.get().isActive()) return;
         Intent intent = new Intent(context, ScreenRecordService.class);
         intent.setAction(ACTION_STOP);
         try {
@@ -105,24 +115,67 @@ public class ScreenRecordService extends Service {
         if (ACTION_STOP.equals(action)) {
             if (recording) {
                 finishRecording();
+            } else if (countingDown) {
+                cancelCountdown();
             } else {
                 stopSelf();
             }
             return START_NOT_STICKY;
         }
-        if (!ACTION_START.equals(action) || recording) {
+        if (!ACTION_START.equals(action) || recording || countingDown) {
             // 系統重啟服務（沒有授權資料）或重複啟動：不處理
-            if (!recording) stopSelf();
+            if (!recording && !countingDown) stopSelf();
             return START_NOT_STICKY;
         }
-        int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
-        Intent data = intent.getParcelableExtra(EXTRA_DATA);
-        beginRecording(resultCode, data);
+        final int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+        final Intent data = intent.getParcelableExtra(EXTRA_DATA);
+        maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(intent.getIntExtra(EXTRA_MAX_SEC, 0));
+        int delaySec = ScreenRecordProfile.clampDelaySec(intent.getIntExtra(EXTRA_DELAY_SEC, 0));
+        if (delaySec <= 0) {
+            beginRecording(resultCode, data);
+            return START_NOT_STICKY;
+        }
+        // 倒數：先進前景（通知顯示倒數與「取消」），時間到才取得投影並開始（design.md D6）
+        countingDown = true;
+        long startsAt = System.currentTimeMillis() + delaySec * 1000L;
+        try {
+            goForeground(buildCountdownNotification(delaySec));
+        } catch (Exception e) {
+            Log.e(TAG, "倒數階段進入前景失敗", e);
+            countingDown = false;
+            abort("無法開始錄影：" + e.getMessage());
+            return START_NOT_STICKY;
+        }
+        ScreenRecordManager.get().onCountdown(startsAt);
+        pendingBegin = new Runnable() {
+            @Override
+            public void run() {
+                pendingBegin = null;
+                countingDown = false;
+                beginRecording(resultCode, data);
+            }
+        };
+        main.postDelayed(pendingBegin, delaySec * 1000L);
         return START_NOT_STICKY;
+    }
+
+    private void cancelCountdown() {
+        if (pendingBegin != null) main.removeCallbacks(pendingBegin);
+        pendingBegin = null;
+        countingDown = false;
+        ScreenRecordManager.get().onCancelled();
+        stopForegroundCompat();
+        stopSelf();
     }
 
     @Override
     public void onDestroy() {
+        if (pendingBegin != null) main.removeCallbacks(pendingBegin);
+        pendingBegin = null;
+        if (countingDown) {
+            countingDown = false;
+            ScreenRecordManager.get().onCancelled();
+        }
         // 服務被系統結束時，若還在錄就盡力收尾（讓已錄的內容可播放）
         if (recording) finishRecording();
         super.onDestroy();
@@ -138,12 +191,7 @@ public class ScreenRecordService extends Service {
     private void beginRecording(int resultCode, Intent data) {
         try {
             long startedAt = System.currentTimeMillis();
-            Notification notification = buildNotification(startedAt);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
+            goForeground(buildNotification(startedAt));
 
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             if (mpm == null || data == null || resultCode != Activity.RESULT_OK) {
@@ -170,10 +218,33 @@ public class ScreenRecordService extends Service {
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, recorder.getSurface(), null, null);
             recorder.start();
             recording = true;
-            ScreenRecordManager.get().onStarted(outputName);
+            autoStopped = false;
+            if (maxDurationSec > 0) {
+                // 時長上限：時間到自動停止並存檔（design.md D7）
+                autoStopTask = new Runnable() {
+                    @Override
+                    public void run() {
+                        autoStopTask = null;
+                        if (recording) {
+                            autoStopped = true;
+                            finishRecording();
+                        }
+                    }
+                };
+                main.postDelayed(autoStopTask, maxDurationSec * 1000L);
+            }
+            ScreenRecordManager.get().onStarted(outputName, maxDurationSec);
         } catch (Exception e) {
             Log.e(TAG, "開始錄影失敗", e);
             abort("無法開始錄影：" + e.getMessage());
+        }
+    }
+
+    private void goForeground(Notification notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
         }
     }
 
@@ -238,6 +309,8 @@ public class ScreenRecordService extends Service {
     private void finishRecording() {
         boolean wasRecording = recording;
         recording = false;
+        if (autoStopTask != null) main.removeCallbacks(autoStopTask);
+        autoStopTask = null;
         boolean valid = false;
         try {
             if (wasRecording && recorder != null) {
@@ -258,7 +331,7 @@ public class ScreenRecordService extends Service {
             discardOutput();
         }
         if (valid) {
-            ScreenRecordManager.get().onSaved(outputName, uriText, LOCATION);
+            ScreenRecordManager.get().onSaved(outputName, uriText, LOCATION, autoStopped);
         } else {
             ScreenRecordManager.get().onFailed("錄影時間太短，沒有儲存");
         }
@@ -269,6 +342,8 @@ public class ScreenRecordService extends Service {
     /** 開始階段失敗：清掉所有東西並回報。 */
     private void abort(String message) {
         recording = false;
+        if (autoStopTask != null) main.removeCallbacks(autoStopTask);
+        autoStopTask = null;
         releaseAll();
         discardOutput();
         ScreenRecordManager.get().onFailed(message);
@@ -363,7 +438,9 @@ public class ScreenRecordService extends Service {
                 this, 0, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("螢幕錄影中")
-                .setContentText("點「停止」結束並存到 " + LOCATION)
+                .setContentText(maxDurationSec > 0
+                        ? "最長 " + describeDuration(maxDurationSec) + "，點「停止」可提早結束"
+                        : "點「停止」結束並存到 " + LOCATION)
                 .setSmallIcon(android.R.drawable.presence_video_online)
                 .setContentIntent(RadioAlarmScheduler.buildShowIntent(this))
                 .setOngoing(true)
@@ -372,5 +449,27 @@ public class ScreenRecordService extends Service {
                 .setWhen(startedAtMs)
                 .addAction(0, "停止", stopPending)
                 .build();
+    }
+
+    private Notification buildCountdownNotification(int delaySec) {
+        Intent stopIntent = new Intent(this, ScreenRecordService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPending = PendingIntent.getService(
+                this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("螢幕錄影即將開始")
+                .setContentText(delaySec + " 秒後開始錄影，點「取消」放棄")
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setContentIntent(RadioAlarmScheduler.buildShowIntent(this))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .addAction(0, "取消", stopPending)
+                .build();
+    }
+
+    /** 通知用的時長文字：整分鐘顯示「N 分鐘」，其餘「N 秒」。 */
+    static String describeDuration(int seconds) {
+        if (seconds >= 60 && seconds % 60 == 0) return (seconds / 60) + " 分鐘";
+        return seconds + " 秒";
     }
 }

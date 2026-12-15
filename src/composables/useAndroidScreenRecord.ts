@@ -12,6 +12,7 @@ import { ACTION_GLYPH } from '../services/visualLanguage';
 import {
   ScreenRecordPlugin,
   recordButtonLabel,
+  buildStartOptions,
   describeSavedRecording,
   isUserCancelled,
   type RecordStatus,
@@ -20,6 +21,8 @@ import {
 export interface AndroidScreenRecordOptions {
   /** 錄影失敗（已是給使用者看的文字）；呼叫端決定如何顯示與記錄。 */
   onError?: (message: string) => void;
+  /** 目前的時間控制設定：時長上限（分鐘，0＝不限）與開始倒數（秒，0＝立即）。每次開始時才讀取。 */
+  getTimeSettings?: () => { maxMinutes: unknown; delaySec: unknown };
 }
 
 export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {}) {
@@ -31,13 +34,15 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
   let listener: PluginListenerHandle | null = null;
 
   const recording = computed(() => !!status.value?.recording);
+  /** 倒數或錄製中：按鈕此時的作用是「停止／取消」。 */
+  const active = computed(() => recording.value || !!status.value?.countdown);
   const buttonLabel = computed(() => recordButtonLabel(status.value, now.value, ACTION_GLYPH.stop));
 
   const syncTicker = () => {
-    if (recording.value && !ticker) {
+    if (active.value && !ticker) {
       now.value = Date.now();
       ticker = setInterval(() => { now.value = Date.now(); }, 500);
-    } else if (!recording.value && ticker) {
+    } else if (!active.value && ticker) {
       clearInterval(ticker);
       ticker = null;
     }
@@ -54,10 +59,11 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     if (!supported || busy.value) return;
     busy.value = true;
     try {
-      if (recording.value) {
+      if (active.value) {
         await ScreenRecordPlugin.stop();
       } else {
-        await ScreenRecordPlugin.start();
+        const t = options.getTimeSettings?.();
+        await ScreenRecordPlugin.start(buildStartOptions(t?.maxMinutes, t?.delaySec));
       }
     } catch (e) {
       if (!isUserCancelled(e)) options.onError?.((e as any)?.message || String(e));
@@ -83,5 +89,5 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     void listener?.remove();
   });
 
-  return { supported, recording, buttonLabel, busy, toggle };
+  return { supported, recording, active, buttonLabel, busy, toggle };
 }

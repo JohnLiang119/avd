@@ -64,4 +64,24 @@ public class ScreenRecordProfileTest {
         assertEquals("AVD錄影_20260102_030405.mp4",
                 ScreenRecordProfile.fileName(c.getTime(), TimeZone.getTimeZone("UTC")));
     }
+
+    @Test
+    public void maxDurationZeroOrNegativeMeansUnlimited() {
+        assertEquals(0, ScreenRecordProfile.clampMaxDurationSec(0));
+        assertEquals(0, ScreenRecordProfile.clampMaxDurationSec(-30));
+    }
+
+    @Test
+    public void maxDurationKeepsNormalValuesAndCapsAtTwelveHours() {
+        assertEquals(300, ScreenRecordProfile.clampMaxDurationSec(300));
+        assertEquals(12 * 3600, ScreenRecordProfile.clampMaxDurationSec(12 * 3600));
+        assertEquals(12 * 3600, ScreenRecordProfile.clampMaxDurationSec(99 * 3600));
+    }
+
+    @Test
+    public void delayIsClampedBetweenZeroAndThirtySeconds() {
+        assertEquals(0, ScreenRecordProfile.clampDelaySec(-1));
+        assertEquals(5, ScreenRecordProfile.clampDelaySec(5));
+        assertEquals(30, ScreenRecordProfile.clampDelaySec(31));
+    }
 }

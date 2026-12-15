@@ -237,9 +237,9 @@
                 size="small"
                 round
                 type="default"
-                :class="['top-ctrl-btn', { 'btn-active': androidRec.recording.value }]"
+                :class="['top-ctrl-btn', { 'btn-active': androidRec.active.value }]"
                 :disabled="androidRec.busy.value"
-                title="錄製手機螢幕，存成 MP4 到 Movies/AVD"
+                title="錄製手機螢幕，存成 MP4 到 Movies/AVD（時長上限與倒數在偏好設定）"
                 style="flex: 0 0 52px !important; max-width: none !important; font-size: 11px !important; padding: 0 !important;"
                 @click="androidRec.toggle()"
               >{{ androidRec.buttonLabel.value }}</van-button>
@@ -1074,6 +1074,26 @@
         -->
         <template v-if="!isTauri()">
           <p style="font-size: 13px; color: #64748b; margin-top: 12px; margin-bottom: 8px; font-weight: bold;">
+            螢幕錄影
+          </p>
+          <van-cell-group inset style="margin: 0; border: 1px solid #e2e8f0;">
+            <van-cell title="時長上限" label="時間到自動停止並存檔" center>
+              <template #right-icon>
+                <select v-model.number="recordMaxMinutes" aria-label="錄影時長上限" style="font-size: 14px; padding: 4px 6px;">
+                  <option v-for="m in RECORD_MAX_MINUTES_OPTIONS" :key="m" :value="m">{{ describeMaxMinutes(m) }}</option>
+                </select>
+              </template>
+            </van-cell>
+            <van-cell title="開始倒數" label="授權後等幾秒再開錄，方便切到要錄的畫面" center>
+              <template #right-icon>
+                <select v-model.number="recordDelaySec" aria-label="錄影開始倒數" style="font-size: 14px; padding: 4px 6px;">
+                  <option v-for="d in RECORD_DELAY_SECONDS_OPTIONS" :key="d" :value="d">{{ describeDelaySeconds(d) }}</option>
+                </select>
+              </template>
+            </van-cell>
+          </van-cell-group>
+
+                  <p style="font-size: 13px; color: #64748b; margin-top: 12px; margin-bottom: 8px; font-weight: bold;">
             NFC 讀卡機
           </p>
           <van-cell-group inset style="margin: 0; border: 1px solid #e2e8f0;">
@@ -2231,6 +2251,12 @@ import { UpdateService, LATEST_RELEASE_URL, type LatestApk, type UpdateInfo, typ
 import { createStorage } from './composables/useStorage';
 import { useScreenRecorder } from './composables/useScreenRecorder';
 import { useAndroidScreenRecord } from './composables/useAndroidScreenRecord';
+import {
+  RECORD_MAX_MINUTES_OPTIONS,
+  RECORD_DELAY_SECONDS_OPTIONS,
+  describeMaxMinutes,
+  describeDelaySeconds,
+} from './services/screenRecordAndroid';
 import { LocalStorageAdapter, TauriStoreAdapter, localStorageLegacyFallback } from './composables/storageAdapters';
 import {
   createTaskStore,
@@ -6478,7 +6504,12 @@ onUnmounted(() => {
 
 // 螢幕錄影（F8）：錯誤走既有的 reportError（寫入錯誤紀錄並顯示 Toast）
 // 手機螢幕錄影（Android）：與上面的 Windows 版互斥，各自只在自己的平台啟用
-const androidRec = useAndroidScreenRecord({ onError: (message) => reportError('螢幕錄影', message) });
+const recordMaxMinutes = storage.defineSetting('avd_record_max_minutes', 0);
+const recordDelaySec = storage.defineSetting('avd_record_delay_sec', 0);
+const androidRec = useAndroidScreenRecord({
+  onError: (message) => reportError('螢幕錄影', message),
+  getTimeSettings: () => ({ maxMinutes: recordMaxMinutes.value, delaySec: recordDelaySec.value }),
+});
 const screenRec = useScreenRecorder({ onError: (message) => reportError('螢幕錄影', message) });
 
 const openDownloadFolder = async () => {
