@@ -166,6 +166,23 @@
         }
       ]
     },
+    "core:window:allow-destroy",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
+    "global-shortcut:allow-is-registered",
+    "shell:allow-stdin-write",
+    "shell:allow-kill",
+    {
+      "identifier": "fs:allow-mkdir",
+      "allow": [
+        {
+          "path": "$DOWNLOAD/**"
+        },
+        {
+          "path": "$DOWNLOAD"
+        }
+      ]
+    },
     "store:default"
   ]
 }

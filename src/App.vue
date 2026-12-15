@@ -78,6 +78,19 @@
             >
               開啟資料夾
             </van-button>
+            <!-- 螢幕錄影：F8 全域熱鍵與此按鈕等效（screen-record-f8） -->
+            <van-button
+              size="small"
+              :plain="screenRec.state.value === 'idle'"
+              round
+              type="primary"
+              :loading="screenRec.state.value === 'stopping'"
+              :disabled="screenRec.state.value === 'stopping'"
+              @click="screenRec.toggle()"
+              style="padding: 0 10px; flex-shrink: 0;"
+            >
+              {{ screenRec.buttonLabel.value }}
+            </van-button>
             <van-button
               size="small"
               plain
@@ -2201,6 +2214,7 @@ import {
 } from './composables/useChannelMatching';
 import { UpdateService, LATEST_RELEASE_URL, type LatestApk, type UpdateInfo, type DownloadProgress } from './services/UpdateService';
 import { createStorage } from './composables/useStorage';
+import { useScreenRecorder } from './composables/useScreenRecorder';
 import { LocalStorageAdapter, TauriStoreAdapter, localStorageLegacyFallback } from './composables/storageAdapters';
 import {
   createTaskStore,
@@ -6445,6 +6459,9 @@ onUnmounted(() => {
   castStatusHandle?.remove();
   castStatusHandle = null;
 });
+
+// 螢幕錄影（F8）：錯誤走既有的 reportError（寫入錯誤紀錄並顯示 Toast）
+const screenRec = useScreenRecorder({ onError: (message) => reportError('螢幕錄影', message) });
 
 const openDownloadFolder = async () => {
   await DownloadService.openDownloadFolder();
