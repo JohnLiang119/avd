@@ -23,6 +23,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(YoutubeDlPlugin.class);
         registerPlugin(NfcPlugin.class);
         registerPlugin(TvCastPlugin.class);
+        registerPlugin(ScreenRecordPlugin.class);
         super.onCreate(savedInstanceState);
         handleIntent(getIntent());
     }
