@@ -394,7 +394,15 @@ pub fn run() {
             update_yt_dlp,
             get_yt_dlp_version
         ])
-        .setup(|_app| Ok(()))
+        .setup(|app| {
+            // 全域熱鍵（F8 螢幕錄影）：桌面版才註冊，由前端決定熱鍵與行為
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
+            #[cfg(not(desktop))]
+            let _ = app;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
