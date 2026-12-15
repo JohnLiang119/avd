@@ -1,0 +1,55 @@
+package com.mattpocock.avd;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+
+/**
+ * 螢幕錄影的純函式：輸出尺寸、位元率與檔名（android-screen-record design.md D1）。
+ * 不依賴 Android 框架，可直接以 JUnit 測試。
+ */
+final class ScreenRecordProfile {
+
+    static final int FRAME_RATE = 30;
+    /** 影片長邊上限；超過時等比縮小。 */
+    static final int MAX_LONG_SIDE = 1920;
+    private static final int MIN_BIT_RATE = 2_000_000;
+    private static final int MAX_BIT_RATE = 16_000_000;
+
+    private ScreenRecordProfile() {}
+
+    /**
+     * 依螢幕實際像素算出輸出寬高：長邊不超過 {@link #MAX_LONG_SIDE}，且兩邊皆為偶數
+     * （H.264 yuv420p 的限制）、至少 2。
+     */
+    static int[] outputSize(int screenWidth, int screenHeight) {
+        int w = Math.max(2, screenWidth);
+        int h = Math.max(2, screenHeight);
+        int longSide = Math.max(w, h);
+        if (longSide > MAX_LONG_SIDE) {
+            double scale = (double) MAX_LONG_SIDE / longSide;
+            w = (int) Math.round(w * scale);
+            h = (int) Math.round(h * scale);
+        }
+        return new int[]{toEven(w), toEven(h)};
+    }
+
+    private static int toEven(int v) {
+        int even = v - (v % 2);
+        return Math.max(2, even);
+    }
+
+    /** 位元率隨像素數調整（約每像素 1/6 bit），夾在 2–16 Mbps。 */
+    static int bitRate(int width, int height) {
+        long bits = (long) width * height * FRAME_RATE / 6;
+        return (int) Math.max(MIN_BIT_RATE, Math.min(MAX_BIT_RATE, bits));
+    }
+
+    /** `AVD錄影_20261215_163045.mp4`（以指定時區的時間命名）。 */
+    static String fileName(Date date, TimeZone zone) {
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US);
+        fmt.setTimeZone(zone);
+        return "AVD錄影_" + fmt.format(date) + ".mp4";
+    }
+}

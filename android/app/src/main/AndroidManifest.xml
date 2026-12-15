@@ -66,6 +66,15 @@
             android:exported="false" />
 
         <!--
+            螢幕錄影（OpenSpec android-screen-record）：MediaProjection 必須由
+            mediaProjection 型別的前景服務持有，錄影才能在使用者離開 AVD 後繼續。
+        -->
+        <service
+            android:name=".ScreenRecordService"
+            android:foregroundServiceType="mediaProjection"
+            android:exported="false" />
+
+        <!--
             鬧鐘觸發與「會讓既有登錄失效」的系統事件。
 
             exported="false" 不影響接收系統廣播：系統以 SYSTEM_UID 發送，權限檢查
@@ -191,6 +200,7 @@
         android:name="android.permission.SCHEDULE_EXACT_ALARM"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!--

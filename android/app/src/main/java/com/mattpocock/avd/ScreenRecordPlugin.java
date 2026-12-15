@@ -1,0 +1,126 @@
+package com.mattpocock.avd;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.util.Log;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import org.json.JSONObject;
+
+/**
+ * 螢幕錄影的前端介面：start（開系統授權視窗後開始錄）、stop、getStatus，
+ * 狀態變化以 `recordStatus` 事件推送。錄影本身在 {@link ScreenRecordService}。
+ */
+@CapacitorPlugin(
+        name = "ScreenRecord",
+        permissions = {
+                // 通知列的計時與「停止」鈕。API 33 起為執行期權限；被拒時錄影照常，
+                // 只是少了通知，仍可從 AVD 主畫面或系統的螢幕分享提示停止。
+                @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})
+        }
+)
+public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Listener {
+
+    private static final String TAG = "ScreenRecordPlugin";
+
+    @Override
+    public void load() {
+        super.load();
+        ScreenRecordManager.get().setListener(this);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        ScreenRecordManager.get().clearListener(this);
+        super.handleOnDestroy();
+    }
+
+    @Override
+    public void onRecordStatus(JSONObject status) {
+        try {
+            notifyListeners("recordStatus", JSObject.fromJSONObject(status));
+        } catch (Exception e) {
+            Log.w(TAG, "無法轉送錄影狀態", e);
+        }
+    }
+
+    @PluginMethod
+    public void getStatus(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(ScreenRecordManager.get().statusJson()));
+        } catch (Exception e) {
+            call.reject("無法取得錄影狀態: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void start(PluginCall call) {
+        if (ScreenRecordManager.get().isRecording()) {
+            call.reject("已經在錄影", "ALREADY_RECORDING");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissionForAlias("notifications", call, "notificationPermissionResult");
+            return;
+        }
+        requestCapture(call);
+    }
+
+    @PermissionCallback
+    private void notificationPermissionResult(PluginCall call) {
+        // 不論是否授予都繼續：通知只是輔助（見上方 @Permission 說明）
+        requestCapture(call);
+    }
+
+    private void requestCapture(PluginCall call) {
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getContext()
+                    .getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                call.reject("這支手機不支援螢幕錄影", "UNSUPPORTED");
+                return;
+            }
+            startActivityForResult(call, mpm.createScreenCaptureIntent(), "captureResult");
+        } catch (Exception e) {
+            Log.e(TAG, "無法開啟螢幕擷取授權", e);
+            call.reject("無法開始錄影: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void captureResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result == null ? null : result.getData();
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || data == null) {
+            call.reject("已取消", "CANCELLED");
+            return;
+        }
+        ScreenRecordService.start(getContext(), result.getResultCode(), data);
+        // 實際開始與否由 recordStatus 事件通知；這裡只表示授權已交給錄影服務
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stop(PluginCall call) {
+        ScreenRecordService.stop(getContext());
+        call.resolve();
+    }
+}

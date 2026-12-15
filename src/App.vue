@@ -228,7 +228,22 @@
             <!-- 第二排：音訊、頻道、快傳、收合 (4 顆按鈕，與第一排垂直精確對齊) -->
             <div style="display: flex; gap: 8px; justify-content: flex-end;">
               <!-- 佔住第一排「連線車機」的寬度，讓兩排其餘按鈕上下對齊 -->
-              <span v-if="!isTauri()" aria-hidden="true" style="flex: 0 0 52px;"></span>
+              <!--
+                Android：螢幕錄影鈕（OpenSpec android-screen-record）。與第一排「連線車機」同寬，
+                取代原本的空白佔位，兩排按鈕仍上下對齊。錄製中顯示 ■ 與計時，再按一次停止。
+              -->
+              <van-button
+                v-if="androidRec.supported"
+                size="small"
+                round
+                type="default"
+                :class="['top-ctrl-btn', { 'btn-active': androidRec.recording.value }]"
+                :disabled="androidRec.busy.value"
+                title="錄製手機螢幕，存成 MP4 到 Movies/AVD"
+                style="flex: 0 0 52px !important; max-width: none !important; font-size: 11px !important; padding: 0 !important;"
+                @click="androidRec.toggle()"
+              >{{ androidRec.buttonLabel.value }}</van-button>
+              <span v-else-if="!isTauri()" aria-hidden="true" style="flex: 0 0 52px;"></span>
               <van-button
                 size="small"
                 round
@@ -2215,6 +2230,7 @@ import {
 import { UpdateService, LATEST_RELEASE_URL, type LatestApk, type UpdateInfo, type DownloadProgress } from './services/UpdateService';
 import { createStorage } from './composables/useStorage';
 import { useScreenRecorder } from './composables/useScreenRecorder';
+import { useAndroidScreenRecord } from './composables/useAndroidScreenRecord';
 import { LocalStorageAdapter, TauriStoreAdapter, localStorageLegacyFallback } from './composables/storageAdapters';
 import {
   createTaskStore,
@@ -6461,6 +6477,8 @@ onUnmounted(() => {
 });
 
 // 螢幕錄影（F8）：錯誤走既有的 reportError（寫入錯誤紀錄並顯示 Toast）
+// 手機螢幕錄影（Android）：與上面的 Windows 版互斥，各自只在自己的平台啟用
+const androidRec = useAndroidScreenRecord({ onError: (message) => reportError('螢幕錄影', message) });
 const screenRec = useScreenRecorder({ onError: (message) => reportError('螢幕錄影', message) });
 
 const openDownloadFolder = async () => {
