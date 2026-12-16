@@ -10,6 +10,7 @@ import {
   extractWebUrl,
   isPreviewVisible,
   describePreviewStage,
+  previewTapPosition,
   sanitizePreviewImage,
   buildWebRecordOptions,
   isUserCancelled,
@@ -206,5 +207,19 @@ describe('網頁錄影預覽', () => {
     expect(sanitizePreviewImage('data:image/jpeg;base64,abc"onerror="x')).toBeNull();
     expect(sanitizePreviewImage(undefined)).toBeNull();
     expect(sanitizePreviewImage(123)).toBeNull();
+  });
+});
+
+describe('previewTapPosition', () => {
+  const rect = { left: 10, top: 100, width: 400, height: 225 };
+  it('換成 0..1 相對座標', () => {
+    expect(previewTapPosition(rect, 210, 212.5)).toEqual({ x: 0.5, y: 0.5 });
+  });
+  it('超出範圍夾回邊界', () => {
+    expect(previewTapPosition(rect, -50, 1000)).toEqual({ x: 0, y: 1 });
+  });
+  it('尺寸或座標無效回傳 null', () => {
+    expect(previewTapPosition({ left: 0, top: 0, width: 0, height: 10 }, 1, 1)).toBeNull();
+    expect(previewTapPosition(rect, NaN, 1)).toBeNull();
   });
 });

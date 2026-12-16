@@ -128,7 +128,10 @@
         v-if="androidRec.previewVisible.value"
         :style="`margin: 0 10px 10px; border: 1px solid ${UI_COLOR.line}; border-radius: 8px; overflow: hidden; background: #000;`"
       >
-        <div style="position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000;">
+        <div
+          style="position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000;"
+          @click="androidRec.tapPreview"
+        >
           <img
             v-if="androidRec.previewImage.value"
             :src="androidRec.previewImage.value"
@@ -143,6 +146,9 @@
         <div :style="`display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: ${UI_COLOR.surface}; font-size: 12.5px; color: ${UI_COLOR.text};`">
           <span style="flex: 1; line-height: 1.4;">{{ androidRec.previewStage.value }}</span>
           <van-button size="mini" plain round :disabled="androidRec.busy.value" @click="androidRec.toggle()">停止</van-button>
+        </div>
+        <div :style="`padding: 0 10px 6px; background: ${UI_COLOR.surface}; font-size: 11.5px; color: ${UI_COLOR.textMuted};`">
+          自動點不到時，直接點上面的預覽畫面（例如「点击试看」），就會幫你點到背景網頁。
         </div>
       </div>
 
