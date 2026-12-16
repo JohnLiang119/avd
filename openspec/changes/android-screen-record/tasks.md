@@ -62,3 +62,5 @@
 - [x] 2h.1 原生端：`RecordingLibrary`（清單、播放、刪除）與外掛方法 `listRecordings`／`playRecording`／`deleteRecording`。
 - [x] 2h.2 前端：「錄影檔」鈕與清單彈窗、`normalizeRecordings`／`formatFileSize`／`describeRecordingItem` 與 vitest。
 - [ ] 2h.3 驗證、進版（v1.0.159）、雲端編譯、合併；實機確認清單、播放、刪除（待使用者回報）。
+
+- [x] 2h.4 修正：播放後藏掉蓋在影片上的封面層（D14），瀏覽器模擬驗證。
