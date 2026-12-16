@@ -1143,9 +1143,26 @@
                 </select>
               </template>
             </van-cell>
-            <van-cell title="錄製時手機靜音" label="只對內部音訊有效：錄的時候媒體音量鎖在 0（調大也會被壓回去），存下來的檔案仍有聲音；其他 App 的媒體聲音此時也會靜音。結束後自動還原音量" center>
+            <van-cell title="錄製時手機靜音" label="只對內部音訊有效：開始錄時把媒體音量調成 0，存下來的檔案仍有聲音，結束後自動還原。媒體音量是全手機共用的，所以你中途調大音量，影片聲音也會出來" center>
               <template #right-icon>
                 <van-switch v-model="recordMute" size="18px" :disabled="recordAudioMode !== 'internal'" aria-label="錄製時手機靜音" />
+              </template>
+            </van-cell>
+            <van-cell title="錄的時候鎖住音量" label="打開後，錄製中不管怎麼調大音量都會立刻壓回 0（其他 App 的媒體聲音也會一起靜音）；關閉則只在開始時靜音，之後不干涉你的音量" center>
+              <template #right-icon>
+                <van-switch v-model="recordMuteLock" size="18px" :disabled="recordAudioMode !== 'internal' || !recordMute" aria-label="錄的時候鎖住音量" />
+              </template>
+            </van-cell>
+            <van-cell title="網頁影片從第幾秒開始" label="錄到一半失敗要接著錄時填：輸入秒數（如 330）或 分:秒（如 5:30）；留空＝從頭。存檔成功後自動清空" center>
+              <template #right-icon>
+                <input
+                  v-model.trim="recordStartAt"
+                  type="text"
+                  inputmode="text"
+                  placeholder="例 5:30"
+                  aria-label="網頁影片起始時間"
+                  style="width: 76px; text-align: right; font-size: 14px; padding: 4px 6px; border: 1px solid #e2e8f0; border-radius: 6px;"
+                />
               </template>
             </van-cell>
             <van-cell title="時長上限" label="輸入分鐘數，時間到自動停止並存檔；0 或留空＝不限（最多 720）" center>
@@ -6681,9 +6698,12 @@ const recordDelaySec = storage.defineSetting('avd_record_delay_sec', 0);
 const recordAudio = storage.defineSetting('avd_record_audio', false); // 舊版開關（麥克風），只用來決定新設定的預設值
 const recordAudioMode = storage.defineSetting('avd_record_audio_mode', recordAudio.value ? 'mic' : 'off');
 const recordMute = storage.defineSetting('avd_record_mute', false);
+const recordMuteLock = storage.defineSetting('avd_record_mute_lock', false);
+const recordStartAt = storage.defineSetting('avd_record_start_at', '');
 const androidRec = useAndroidScreenRecord({
   onError: (message) => reportError('螢幕錄影', message),
-  getTimeSettings: () => ({ maxMinutes: recordMaxMinutes.value, delaySec: recordDelaySec.value, audio: recordAudioMode.value, mute: recordMute.value }),
+  onSaved: () => { recordStartAt.value = ''; },
+  getTimeSettings: () => ({ maxMinutes: recordMaxMinutes.value, delaySec: recordDelaySec.value, audio: recordAudioMode.value, mute: recordMute.value, lockVolume: recordMuteLock.value, startAt: recordStartAt.value }),
 });
 const screenRec = useScreenRecorder({ onError: (message) => reportError('螢幕錄影', message) });
 

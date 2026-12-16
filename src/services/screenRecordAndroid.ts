@@ -93,9 +93,11 @@ export function buildStartOptions(
   delaySec: unknown,
   audio: unknown = 'off',
   mute: unknown = false,
-): { maxDurationSec: number; delaySec: number; audio: boolean; audioMode: AudioMode; mute: boolean } {
+  lock: unknown = false,
+): { maxDurationSec: number; delaySec: number; audio: boolean; audioMode: AudioMode; mute: boolean; lockVolume: boolean } {
   const audioMode = normalizeAudioMode(audio);
   return {
+    lockVolume: effectiveMute(audioMode, mute) && lock === true,
     maxDurationSec: sanitizeMaxMinutes(maxMinutes) * 60,
     delaySec: sanitizeDelaySeconds(delaySec),
     audio: audioMode !== 'off',
@@ -115,15 +117,37 @@ export function extractWebUrl(text: string): string | null {
   return m ? m[0] : null;
 }
 
+/** 網頁影片的起始秒數上限（12 小時）。 */
+export const RECORD_START_SECONDS_LIMIT = 12 * 3600;
+
+/**
+ * 續錄的起始位置：接受秒數（`90`）或「分:秒」「時:分:秒」（`5:30`、`1:02:03`），
+ * 整理成整數秒；空白、負數、無法解析都當 0（從頭開始），並夾在 12 小時內。
+ */
+export function parseStartSeconds(value: unknown): number {
+  if (value === null || value === undefined || value === '') return 0;
+  if (typeof value === 'string' && value.includes(':')) {
+    const parts = value.trim().split(':');
+    if (parts.length > 3 || parts.some((p) => p.trim() === '' || !/^\d+(\.\d+)?$/.test(p.trim()))) return 0;
+    const secs = parts.reduce((acc, p) => acc * 60 + Number(p.trim()), 0);
+    return Math.min(RECORD_START_SECONDS_LIMIT, Math.floor(secs));
+  }
+  return sanitizeInput(value, RECORD_START_SECONDS_LIMIT);
+}
+
 /** 傳給原生 `recordWeb` 的參數：網址加上時長上限（秒，0＝用原生端的 4 小時安全上限）與是否錄麥克風。 */
 export function buildWebRecordOptions(
   url: string,
   maxMinutes: unknown,
   audio: unknown = 'off',
   mute: unknown = false,
-): { url: string; maxDurationSec: number; audio: boolean; audioMode: AudioMode; mute: boolean } {
+  lock: unknown = false,
+  startAt: unknown = 0,
+): { url: string; maxDurationSec: number; audio: boolean; audioMode: AudioMode; mute: boolean; lockVolume: boolean; startAtSec: number } {
   const audioMode = normalizeAudioMode(audio);
   return {
+    startAtSec: parseStartSeconds(startAt),
+    lockVolume: effectiveMute(audioMode, mute) && lock === true,
     url,
     maxDurationSec: sanitizeMaxMinutes(maxMinutes) * 60,
     audio: audioMode !== 'off',

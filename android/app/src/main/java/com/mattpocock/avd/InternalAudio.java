@@ -51,6 +51,8 @@ final class InternalAudio {
     private final MediaMuxer muxer;
     private final File file;
     private final boolean muted;
+    /** 鎖住音量：錄製中使用者調大也立刻壓回 0；false＝只在開始時靜音，之後不干涉。 */
+    private final boolean lockVolume;
 
     private int track = -1;
     private boolean muxerStarted;
@@ -68,20 +70,21 @@ final class InternalAudio {
     /** 音量被改動（例如使用者按音量鍵調大）時立刻壓回 0。 */
     private BroadcastReceiver volumeGuard;
 
-    private InternalAudio(Context context, AudioRecord record, MediaCodec codec, MediaMuxer muxer, File file, boolean muted) {
+    private InternalAudio(Context context, AudioRecord record, MediaCodec codec, MediaMuxer muxer, File file, boolean muted, boolean lockVolume) {
         this.context = context;
         this.record = record;
         this.codec = codec;
         this.muxer = muxer;
         this.file = file;
         this.muted = muted;
+        this.lockVolume = lockVolume;
     }
 
     /**
      * 開始擷取。ownUidOnly＝只擷取本 App 的播放（網頁錄影用，不錄到別的 App 的聲音）；false＝擷取整支手機的媒體聲音（螢幕錄影）。
      * 任何一步失敗都會丟例外，且已清掉自己建立的資源。
      */
-    static InternalAudio start(Context context, MediaProjection projection, boolean ownUidOnly, boolean mute) throws Exception {
+    static InternalAudio start(Context context, MediaProjection projection, boolean ownUidOnly, boolean mute, boolean lockVolume) throws Exception {
         AudioPlaybackCaptureConfiguration.Builder cb = new AudioPlaybackCaptureConfiguration.Builder(projection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -112,7 +115,7 @@ final class InternalAudio {
             f = File.createTempFile("avdaudio", ".m4a", context.getCacheDir());
             muxer = new MediaMuxer(f.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             codec.start();
-            InternalAudio ia = new InternalAudio(context, ar, codec, muxer, f, mute);
+            InternalAudio ia = new InternalAudio(context, ar, codec, muxer, f, mute, lockVolume);
             if (mute) ia.applyMute();
             ia.begin();
             return ia;
@@ -145,7 +148,7 @@ final class InternalAudio {
         long lastKeepMs = SystemClock.elapsedRealtime();
         try {
             while (running) {
-                if (muted && SystemClock.elapsedRealtime() - lastKeepMs >= 250L) {
+                if (muted && lockVolume && SystemClock.elapsedRealtime() - lastKeepMs >= 250L) {
                     lastKeepMs = SystemClock.elapsedRealtime();
                     keepMuted();
                 }
@@ -302,7 +305,7 @@ final class InternalAudio {
             sp.edit().putInt(KEY_PREV_VOLUME, am.getStreamVolume(AudioManager.STREAM_MUSIC)).apply();
         }
         keepMuted();
-        registerVolumeGuard();
+        if (lockVolume) registerVolumeGuard();
     }
 
     /** 監聽媒體音量變化：使用者把音量調大，馬上設回 0，錄製期間不管怎麼調都不出聲。 */
