@@ -158,6 +158,8 @@ public class WebRecordService extends Service {
     private android.media.projection.MediaProjection.Callback projectionCallback;
     private InternalAudio internalAudio;
     private long videoStartNs;
+    /** 「錄製時靜音」被手機拒絕：階段文字要持續提醒使用者自己調低音量。 */
+    private boolean muteRefused;
     private int projectionResultCode;
     private Intent projectionData;
     private int maxDurationSec;
@@ -341,6 +343,7 @@ public class WebRecordService extends Service {
         if (!internalAudioRequested || projection == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
         try {
             internalAudio = InternalAudio.start(this, projection, true, muteWhileRecording);
+            muteRefused = muteWhileRecording && !internalAudio.muteEffective;
         } catch (Exception e) {
             Log.e(TAG, "無法擷取內部音訊，這次只錄畫面", e);
             internalAudio = null;
@@ -461,7 +464,7 @@ public class WebRecordService extends Service {
                 if (phase == Phase.STARTING) {
                     main.removeCallbacks(playTimeout);
                     phase = Phase.PLAYING;
-                    ScreenRecordManager.get().onStage("播放中，錄影進行中");
+                    ScreenRecordManager.get().onStage("播放中，錄影進行中" + muteNote());
                 }
                 break;
             case "ended":
@@ -511,7 +514,7 @@ public class WebRecordService extends Service {
         recording = true;
         phase = Phase.STARTING;
         ScreenRecordManager.get().onStarted(output.name, maxDurationSec, withAudio || internalAudio != null);
-        ScreenRecordManager.get().onStage("找到影片，已開始錄影，等待播放…（沒開始請點預覽畫面上的播放鍵）");
+        ScreenRecordManager.get().onStage("找到影片，已開始錄影，等待播放…（沒開始請點預覽畫面上的播放鍵）" + muteNote());
         updateNotification(buildNotification("錄影中，可以繼續使用手機"));
         main.postDelayed(autoStopTask, maxDurationSec * 1000L);
         main.postDelayed(playTimeout, PLAY_TIMEOUT_MS);
@@ -521,6 +524,10 @@ public class WebRecordService extends Service {
                 callPlay();
             }
         }, 600L);
+    }
+
+    private String muteNote() {
+        return muteRefused ? "（手機沒接受靜音，請手動把媒體音量調到 0）" : "";
     }
 
     private void callPlay() {

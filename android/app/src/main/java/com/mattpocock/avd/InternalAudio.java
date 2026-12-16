@@ -1,6 +1,9 @@
 package com.mattpocock.avd;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -40,6 +43,7 @@ final class InternalAudio {
 
     private static final String PREFS = "avd_record_mute";
     private static final String KEY_PREV_VOLUME = "prevMusicVolume";
+    private static final String KEY_DID_MUTE = "didAdjustMute";
 
     private final Context context;
     private final AudioRecord record;
@@ -59,6 +63,10 @@ final class InternalAudio {
     volatile long startNs;
     /** 擷取到的最大振幅（0–32767），診斷用：全程 0 代表沒錄到聲音。 */
     volatile int peak;
+    /** 靜音是否真的生效（媒體音量讀回為 0 或已被系統標示靜音）；沒開靜音時為 true。 */
+    volatile boolean muteEffective = true;
+    /** 音量被改動（例如使用者按音量鍵調大）時立刻壓回 0。 */
+    private BroadcastReceiver volumeGuard;
 
     private InternalAudio(Context context, AudioRecord record, MediaCodec codec, MediaMuxer muxer, File file, boolean muted) {
         this.context = context;
@@ -134,8 +142,13 @@ final class InternalAudio {
     private void pump() {
         byte[] buf = new byte[8192];
         long frames = 0;
+        long lastKeepMs = SystemClock.elapsedRealtime();
         try {
             while (running) {
+                if (muted && SystemClock.elapsedRealtime() - lastKeepMs >= 250L) {
+                    lastKeepMs = SystemClock.elapsedRealtime();
+                    keepMuted();
+                }
                 int n = record.read(buf, 0, buf.length);
                 if (n < 0) break;
                 if (n == 0) continue;
@@ -259,6 +272,10 @@ final class InternalAudio {
         if (released) return;
         stop();
         released = true;
+        if (volumeGuard != null) {
+            try { context.unregisterReceiver(volumeGuard); } catch (Exception ignored) { /* 已盡力 */ }
+            volumeGuard = null;
+        }
         if (!handedOff) deleteFile();
         try { record.release(); } catch (Exception ignored) { /* 已盡力 */ }
         try { codec.release(); } catch (Exception ignored) { /* 已盡力 */ }
@@ -275,17 +292,66 @@ final class InternalAudio {
 
     private void applyMute() {
         AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        if (am == null) return;
+        if (am == null) {
+            muteEffective = false;
+            return;
+        }
         SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         // 已有未還原的記錄（上次異常結束）就保留它，才不會把 0 當成原音量
         if (!sp.contains(KEY_PREV_VOLUME)) {
             sp.edit().putInt(KEY_PREV_VOLUME, am.getStreamVolume(AudioManager.STREAM_MUSIC)).apply();
         }
+        keepMuted();
+        registerVolumeGuard();
+    }
+
+    /** 監聽媒體音量變化：使用者把音量調大，馬上設回 0，錄製期間不管怎麼調都不出聲。 */
+    private void registerVolumeGuard() {
+        volumeGuard = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent intent) {
+                if (intent == null || intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return;
+                if (!released) keepMuted();
+            }
+        };
+        IntentFilter filter = new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
         try {
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(volumeGuard, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                context.registerReceiver(volumeGuard, filter);
+            }
         } catch (Exception e) {
-            Log.w(TAG, "無法把媒體音量調為 0", e);
+            Log.w(TAG, "無法監聽音量變化，改用定時檢查", e);
+            volumeGuard = null;
         }
+    }
+
+    /**
+     * 確保媒體音量是 0：先直接設 0；讀回不是 0（有些手機或藍牙裝置不接受）就再用「靜音」旗標。
+     * 錄製中由音量變化廣播與每 0.25 秒的檢查呼叫，使用者怎麼調大都會被壓回去。結果記在 {@link #muteEffective}。
+     */
+    private void keepMuted() {
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            muteEffective = false;
+            return;
+        }
+        try {
+            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != 0) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+            }
+            boolean zero = am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0;
+            if (!zero || !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DID_MUTE, true).apply();
+            }
+            muteEffective = am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 || am.isStreamMute(AudioManager.STREAM_MUSIC);
+        } catch (Exception e) {
+            Log.w(TAG, "無法讓媒體靜音", e);
+            muteEffective = false;
+        }
+        if (!muteEffective) Log.w(TAG, "手機沒有接受靜音，請使用者手動調低媒體音量");
     }
 
     /** 還原錄影前的媒體音量；沒有待還原的記錄就什麼都不做。 */
@@ -294,9 +360,12 @@ final class InternalAudio {
             SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             if (!sp.contains(KEY_PREV_VOLUME)) return;
             int prev = sp.getInt(KEY_PREV_VOLUME, -1);
-            sp.edit().remove(KEY_PREV_VOLUME).apply();
+            boolean didMute = sp.getBoolean(KEY_DID_MUTE, false);
+            sp.edit().remove(KEY_PREV_VOLUME).remove(KEY_DID_MUTE).apply();
             AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-            if (am != null && prev >= 0) am.setStreamVolume(AudioManager.STREAM_MUSIC, prev, 0);
+            if (am == null) return;
+            if (didMute) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+            if (prev >= 0) am.setStreamVolume(AudioManager.STREAM_MUSIC, prev, 0);
         } catch (Exception e) {
             Log.w(TAG, "無法還原媒體音量", e);
         }
