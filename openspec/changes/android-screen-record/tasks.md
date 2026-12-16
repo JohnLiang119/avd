@@ -39,6 +39,12 @@
 - [x] 2e.1 `WebRecordScript`：白名單比對自動點「試看／播放」、`__avdPlay` 已在播放時立即回報 `playing`；以瀏覽器模擬驗證只點試看、不點付費／會員／下載按鈕。
 - [x] 2e.2 驗證、進版（v1.0.156）、雲端編譯、合併；實機以優酷手機版驗證（待使用者回報）。
 
+## 2f. 即時預覽
+
+- [x] 2f.1 原生端：`ScreenRecordManager` 階段文字／預覽事件／預覽開關、`WebRecordService` 每秒 PixelCopy 縮圖（退回 WebView.draw）、`ScreenRecordPlugin.setPreview` 與 `recordPreview` 事件。
+- [x] 2f.2 前端：預覽區與階段文字（`isPreviewVisible`、`describePreviewStage`、`sanitizePreviewImage`）、可見性開關與 vitest。
+- [x] 2f.3 驗證、進版（v1.0.157）、雲端編譯、合併；實機確認預覽畫面是否含影片（待使用者回報）。
+
 ## 3. 驗證與發布
 
 - [x] 3.1 `npm test`、`npx vue-tsc --noEmit`、`npm run build`。

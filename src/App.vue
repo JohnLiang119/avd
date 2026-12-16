@@ -120,6 +120,32 @@
         </div>
       </van-form>
 
+      <!--
+        網頁錄影預覽（OpenSpec android-screen-record D11）：錄製期間每秒更新一張縮圖，下方一行階段文字，
+        讓使用者即時看到錄到什麼（卡在登入頁、按鈕沒點到都看得出來）。只有網頁錄影才出現。
+      -->
+      <div
+        v-if="androidRec.previewVisible.value"
+        :style="`margin: 0 10px 10px; border: 1px solid ${UI_COLOR.line}; border-radius: 8px; overflow: hidden; background: #000;`"
+      >
+        <div style="position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000;">
+          <img
+            v-if="androidRec.previewImage.value"
+            :src="androidRec.previewImage.value"
+            alt="錄影預覽"
+            style="width: 100%; height: 100%; object-fit: contain; display: block;"
+          />
+          <div
+            v-else
+            style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 12px;"
+          >等待預覽畫面…</div>
+        </div>
+        <div :style="`display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: ${UI_COLOR.surface}; font-size: 12.5px; color: ${UI_COLOR.text};`">
+          <span style="flex: 1; line-height: 1.4;">{{ androidRec.previewStage.value }}</span>
+          <van-button size="mini" plain round :disabled="androidRec.busy.value" @click="androidRec.toggle()">停止</van-button>
+        </div>
+      </div>
+
       <div class="control-panel-wrapper" style="padding: 0 10px 10px; margin-bottom: 10px; border-bottom: 1px solid #e2e8f0;" v-show="!isTvMode">
         <!-- 網路狀態（不穩定／離線）：獨立全寬提示列，位於「重整」列上方 -->
         <!--

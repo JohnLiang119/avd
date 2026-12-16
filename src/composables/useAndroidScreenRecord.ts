@@ -15,6 +15,9 @@ import {
   buildStartOptions,
   audioFallbackNotice,
   extractWebUrl,
+  isPreviewVisible,
+  describePreviewStage,
+  sanitizePreviewImage,
   buildWebRecordOptions,
   describeSavedRecording,
   isUserCancelled,
@@ -35,10 +38,15 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
   const busy = ref(false);
   let ticker: ReturnType<typeof setInterval> | null = null;
   let listener: PluginListenerHandle | null = null;
+  let previewListener: PluginListenerHandle | null = null;
+  /** 網頁錄影的預覽縮圖（JPEG data URL）；沒在預覽時為空字串。 */
+  const previewImage = ref('');
 
   const recording = computed(() => !!status.value?.recording);
   /** 準備、倒數或錄製中：按鈕此時的作用是「停止／取消」。 */
   const active = computed(() => recording.value || !!status.value?.countdown || !!status.value?.preparing);
+  const previewVisible = computed(() => isPreviewVisible(status.value));
+  const previewStage = computed(() => describePreviewStage(status.value));
   const buttonLabel = computed(() => recordButtonLabel(status.value, now.value, ACTION_GLYPH.stop));
 
   const syncTicker = () => {
@@ -53,6 +61,7 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
 
   const apply = (next: RecordStatus) => {
     status.value = next;
+    if (!isPreviewVisible(next)) previewImage.value = '';
     syncTicker();
     if (next.saved) showToast({ message: describeSavedRecording(next), duration: 4000 });
     else if (next.error) options.onError?.(next.message || '錄影失敗');
@@ -104,12 +113,23 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     }
   };
 
+  const syncPreviewEnabled = () => {
+    void ScreenRecordPlugin.setPreview({ enabled: document.visibilityState !== 'hidden' }).catch(() => {});
+  };
+
   onMounted(async () => {
     if (!supported) return;
     try {
       listener = await ScreenRecordPlugin.addListener('recordStatus', (s: RecordStatus) => apply(s));
       // 畫面重開時錄影可能仍在進行（服務與畫面各自存活）
+      previewListener = await ScreenRecordPlugin.addListener('recordPreview', (e: { image?: unknown }) => {
+        const img = sanitizePreviewImage(e?.image);
+        if (img && previewVisible.value) previewImage.value = img;
+      });
       apply(await ScreenRecordPlugin.getStatus());
+      // 畫面可見才需要預覽；退到背景時通知原生端停止擷取縮圖，省電
+      syncPreviewEnabled();
+      document.addEventListener('visibilitychange', syncPreviewEnabled);
     } catch (e) {
       console.error('初始化螢幕錄影失敗', e);
     }
@@ -119,7 +139,9 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     if (ticker) clearInterval(ticker);
     ticker = null;
     void listener?.remove();
+    void previewListener?.remove();
+    document.removeEventListener('visibilitychange', syncPreviewEnabled);
   });
 
-  return { supported, recording, active, buttonLabel, busy, toggle, recordWeb };
+  return { supported, recording, active, buttonLabel, busy, toggle, recordWeb, previewVisible, previewStage, previewImage };
 }

@@ -8,6 +8,9 @@ import {
   buildStartOptions,
   audioFallbackNotice,
   extractWebUrl,
+  isPreviewVisible,
+  describePreviewStage,
+  sanitizePreviewImage,
   buildWebRecordOptions,
   isUserCancelled,
   type RecordStatus,
@@ -173,5 +176,35 @@ describe('網頁錄影準備中的按鈕文字', () => {
   });
   it('開始錄之後改顯示計時，不再是準備中', () => {
     expect(recordButtonLabel({ recording: true, preparing: false, startedAt: 1_000_000, fileName: 'a.mp4' }, 1_005_000, '■')).toBe('■ 00:05');
+  });
+});
+
+describe('網頁錄影預覽', () => {
+  const web = (over: Partial<RecordStatus> = {}): RecordStatus => ({
+    recording: false, preparing: true, web: true, startedAt: 0, fileName: '', ...over,
+  });
+  it('只有網頁錄影的準備與錄製中才顯示預覽', () => {
+    expect(isPreviewVisible(web())).toBe(true);
+    expect(isPreviewVisible(web({ preparing: false, recording: true }))).toBe(true);
+    expect(isPreviewVisible(web({ preparing: false, recording: false }))).toBe(false);
+    expect(isPreviewVisible(null)).toBe(false);
+  });
+  it('一般螢幕錄影（非網頁）不顯示預覽', () => {
+    expect(isPreviewVisible({ recording: true, web: false, startedAt: 1, fileName: 'a.mp4' })).toBe(false);
+    expect(isPreviewVisible({ recording: true, startedAt: 1, fileName: 'a.mp4' })).toBe(false);
+  });
+  it('階段文字：有就用原生端給的，沒有則依狀態給預設', () => {
+    expect(describePreviewStage(web({ stage: '已點擊「點擊試看」，等待影片出現…' }))).toBe('已點擊「點擊試看」，等待影片出現…');
+    expect(describePreviewStage(web())).toBe('正在準備…');
+    expect(describePreviewStage(web({ preparing: false, recording: true }))).toBe('錄影進行中');
+    expect(describePreviewStage(null)).toBe('');
+  });
+  it('只接受 JPEG data URL 的預覽圖', () => {
+    expect(sanitizePreviewImage('data:image/jpeg;base64,/9j/4AAQSkZJRg==')).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+    expect(sanitizePreviewImage('data:image/svg+xml;base64,PHN2Zz4=')).toBeNull();
+    expect(sanitizePreviewImage('https://evil.example/x.jpg')).toBeNull();
+    expect(sanitizePreviewImage('data:image/jpeg;base64,abc"onerror="x')).toBeNull();
+    expect(sanitizePreviewImage(undefined)).toBeNull();
+    expect(sanitizePreviewImage(123)).toBeNull();
   });
 });

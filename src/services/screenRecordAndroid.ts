@@ -14,6 +14,10 @@ export interface RecordStatus {
   recording: boolean;
   /** 網頁錄影載入頁面、尋找影片中（尚未開始錄） */
   preparing?: boolean;
+  /** 本次是網頁錄影（背景虛擬螢幕），畫面才顯示預覽 */
+  web?: boolean;
+  /** 目前階段的說明文字，例如「已點擊「點擊試看」」 */
+  stage?: string;
   /** 授權後、正式開始前的倒數中 */
   countdown?: boolean;
   /** 倒數結束（正式開始）的時間，epoch 毫秒；非倒數為 0 */
@@ -114,6 +118,23 @@ export function audioFallbackNotice(requested: boolean, result: unknown): string
   if (!requested) return null;
   const granted = (result as { audio?: boolean } | null | undefined)?.audio;
   return granted === false ? '沒有麥克風權限，這次只錄畫面（可到系統設定開啟）' : null;
+}
+
+/** 是否顯示網頁錄影的預覽區：只有網頁錄影、且在準備或錄製中才顯示。 */
+export function isPreviewVisible(status: RecordStatus | null): boolean {
+  return !!status && !!status.web && (!!status.preparing || !!status.recording);
+}
+
+/** 預覽區下方的階段文字；沒有時依狀態給預設說明。 */
+export function describePreviewStage(status: RecordStatus | null): string {
+  if (!status) return '';
+  if (status.stage) return status.stage;
+  return status.recording ? '錄影進行中' : status.preparing ? '正在準備…' : '';
+}
+
+/** 收到的預覽圖必須是 JPEG data URL 才採用（避免畫面被塞入其他內容）。 */
+export function sanitizePreviewImage(value: unknown): string | null {
+  return typeof value === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(value) ? value : null;
 }
 
 /**
