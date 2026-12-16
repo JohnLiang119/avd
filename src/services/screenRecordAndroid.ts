@@ -12,6 +12,8 @@ export const ScreenRecordPlugin = registerPlugin<any>('ScreenRecord');
 /** 原生端推送的錄影狀態（`recordStatus` 事件與 `getStatus` 同一格式）。 */
 export interface RecordStatus {
   recording: boolean;
+  /** 網頁錄影載入頁面、尋找影片中（尚未開始錄） */
+  preparing?: boolean;
   /** 授權後、正式開始前的倒數中 */
   countdown?: boolean;
   /** 倒數結束（正式開始）的時間，epoch 毫秒；非倒數為 0 */
@@ -115,10 +117,11 @@ export function audioFallbackNotice(requested: boolean, result: unknown): string
 }
 
 /**
- * 主畫面按鈕上的字：閒置「錄影」，倒數中「倒數 N」，錄製中「■ mm:ss」
+ * 主畫面按鈕上的字：閒置「錄影」，網頁錄影準備中「準備中」，倒數中「倒數 N」，錄製中「■ mm:ss」
  * （■ 與「停止」同一個字元，見 visualLanguage）。
  */
 export function recordButtonLabel(status: RecordStatus | null, nowMs: number, stopGlyph: string): string {
+  if (status?.preparing && !status.recording) return '準備中';
   if (status?.countdown && !status.recording) {
     const remaining = Math.max(1, Math.ceil(((status.startsAt ?? 0) - nowMs) / 1000));
     return `倒數 ${remaining}`;

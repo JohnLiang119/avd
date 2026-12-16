@@ -26,6 +26,8 @@ final class ScreenRecordManager {
     private long startedAtMs;
     private String fileName = "";
     private boolean countdown;
+    /** 網頁錄影載入頁面、尋找影片中（尚未開始錄）。 */
+    private boolean preparing;
     private long startsAtMs;
     private int maxDurationSec;
     private boolean audio;
@@ -46,7 +48,13 @@ final class ScreenRecordManager {
 
     /** 錄影進行中或倒數中（都不可再開始，且都能被停止）。 */
     synchronized boolean isActive() {
-        return recording || countdown;
+        return recording || countdown || preparing;
+    }
+
+    /** 網頁錄影開始載入頁面：此時就算「進行中」，避免重複按。 */
+    synchronized void onPreparing() {
+        preparing = true;
+        publish(statusJson());
     }
 
     /** 授權後、正式開始前的倒數。 */
@@ -59,12 +67,14 @@ final class ScreenRecordManager {
     /** 倒數中被取消：沒有任何檔案產生。 */
     synchronized void onCancelled() {
         countdown = false;
+        preparing = false;
         recording = false;
         publish(statusJson());
     }
 
     synchronized void onStarted(String name, int maxSec, boolean withAudio) {
         countdown = false;
+        preparing = false;
         recording = true;
         startedAtMs = System.currentTimeMillis();
         fileName = name;
@@ -77,6 +87,7 @@ final class ScreenRecordManager {
     synchronized void onSaved(String name, String uri, String location, boolean autoStopped) {
         recording = false;
         countdown = false;
+        preparing = false;
         JSONObject o = statusJson();
         put(o, "saved", true);
         put(o, "autoStopped", autoStopped);
@@ -90,6 +101,7 @@ final class ScreenRecordManager {
     synchronized void onFailed(String message) {
         recording = false;
         countdown = false;
+        preparing = false;
         JSONObject o = statusJson();
         put(o, "error", true);
         put(o, "message", message);
@@ -100,6 +112,7 @@ final class ScreenRecordManager {
         JSONObject o = new JSONObject();
         put(o, "recording", recording);
         put(o, "countdown", countdown);
+        put(o, "preparing", preparing);
         put(o, "startsAt", countdown ? startsAtMs : 0);
         put(o, "maxDurationSec", recording ? maxDurationSec : 0);
         put(o, "audio", recording && audio);

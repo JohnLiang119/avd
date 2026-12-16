@@ -1,0 +1,529 @@
+package com.mattpocock.avd;
+
+import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Presentation;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.MediaRecorder;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.util.Log;
+import android.view.Display;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import androidx.core.app.NotificationCompat;
+
+import org.json.JSONObject;
+
+/**
+ * 背景錄網頁影片（android-screen-record design.md D9）。
+ *
+ * 網頁不顯示在真實螢幕，而是在 App 自己建立的虛擬螢幕（VirtualDisplay）上以 Presentation 視窗播放，
+ * 虛擬螢幕的畫面直接餵給 MediaRecorder。因為錄的不是真實螢幕，不需要螢幕擷取授權，
+ * 錄影期間使用者可以照常操作手機、使用其他 App。
+ *
+ * 流程：LOADING（載入網頁、等 video 出現）→ STARTING（開始錄影、要求播放）→ PLAYING → ENDING。
+ * 先開始錄影再播放，開頭才不會漏；播完自動停止存檔。
+ */
+public class WebRecordService extends Service {
+
+    private static final String TAG = "WebRecordService";
+    private static final String CHANNEL_ID = "ScreenRecordChannel";
+    private static final int NOTIFICATION_ID = 4107;
+    private static final int DONE_NOTIFICATION_ID = 4108;
+
+    private static final String ACTION_START = "com.mattpocock.avd.webrecord.START";
+    private static final String ACTION_STOP = "com.mattpocock.avd.webrecord.STOP";
+    private static final String EXTRA_URL = "url";
+    private static final String EXTRA_MAX_SEC = "maxDurationSec";
+    private static final String EXTRA_AUDIO = "audio";
+
+    /** 虛擬螢幕：1920×1080、2x 密度（網頁看到的視窗約 960×540 CSS 像素，會得到手機版版面）。 */
+    private static final int WIDTH = 1920;
+    private static final int HEIGHT = 1080;
+    private static final int DENSITY_DPI = 320;
+
+    private static final long FIND_VIDEO_TIMEOUT_MS = 90_000L;
+    private static final long PLAY_TIMEOUT_MS = 30_000L;
+    private static final int MAX_PLAY_RETRIES = 3;
+
+    private enum Phase { IDLE, LOADING, STARTING, PLAYING, ENDING }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Phase phase = Phase.IDLE;
+
+    private PowerManager.WakeLock wakeLock;
+    private RecordOutput output;
+    private MediaRecorder recorder;
+    private VirtualDisplay virtualDisplay;
+    private WebPresentation presentation;
+    private WebView webView;
+
+    private boolean recording;
+    private boolean autoStopped;
+    private boolean withAudio;
+    private int maxDurationSec;
+    private int playRetries;
+
+    private final Runnable findTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (phase == Phase.LOADING) fail("找不到網頁上的影片，已取消（網站可能需要登入或不支援）");
+        }
+    };
+    private final Runnable playTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (phase == Phase.STARTING) fail("影片沒有開始播放，已取消錄影");
+        }
+    };
+    private final Runnable autoStopTask = new Runnable() {
+        @Override
+        public void run() {
+            if (recording) {
+                autoStopped = true;
+                finishRecording();
+            }
+        }
+    };
+
+    static void start(Context context, String url, int maxDurationSec, boolean audio) {
+        Intent intent = new Intent(context, WebRecordService.class);
+        intent.setAction(ACTION_START);
+        intent.putExtra(EXTRA_URL, url);
+        intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.webMaxDurationSec(maxDurationSec));
+        intent.putExtra(EXTRA_AUDIO, audio);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "無法啟動網頁錄影服務", e);
+            ScreenRecordManager.get().onFailed("無法啟動網頁錄影：" + e.getMessage());
+        }
+    }
+
+    static void stop(Context context) {
+        if (!ScreenRecordManager.get().isActive()) return;
+        Intent intent = new Intent(context, WebRecordService.class);
+        intent.setAction(ACTION_STOP);
+        try {
+            context.startService(intent);
+        } catch (Exception e) {
+            Log.w(TAG, "無法送出停止指令", e);
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            if (phase == Phase.LOADING || phase == Phase.STARTING && !recording) {
+                cancel("已取消網頁錄影");
+            } else if (recording) {
+                finishRecording();
+            } else {
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
+        if (!ACTION_START.equals(action) || phase != Phase.IDLE) {
+            if (phase == Phase.IDLE) stopSelf();
+            return START_NOT_STICKY;
+        }
+        String url = intent.getStringExtra(EXTRA_URL);
+        maxDurationSec = ScreenRecordProfile.webMaxDurationSec(intent.getIntExtra(EXTRA_MAX_SEC, 0));
+        withAudio = intent.getBooleanExtra(EXTRA_AUDIO, false);
+        if (!ScreenRecordProfile.isHttpUrl(url)) {
+            ScreenRecordManager.get().onFailed("網址不正確");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        phase = Phase.LOADING;
+        ScreenRecordManager.get().onPreparing();
+        try {
+            goForeground(buildNotification("正在開啟網頁…"));
+            acquireWakeLock();
+            setup(url.trim());
+            main.postDelayed(findTimeout, FIND_VIDEO_TIMEOUT_MS);
+        } catch (Exception e) {
+            Log.e(TAG, "建立虛擬螢幕失敗", e);
+            fail("這支手機無法背景錄製網頁：" + e.getMessage());
+        }
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        // 被系統結束時，若還在錄就盡力收尾（讓已錄的內容可播放）
+        if (recording) {
+            finishRecording();
+        } else if (phase != Phase.IDLE && phase != Phase.ENDING) {
+            cancel("網頁錄影已中止");
+        }
+        releaseAll();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    // ---- 建立虛擬螢幕與網頁 ----
+
+    private void setup(String url) throws Exception {
+        output = RecordOutput.create(this);
+        recorder = createRecorder();
+        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        // PRESENTATION：可放 Presentation 視窗；OWN_CONTENT_ONLY：只顯示自己的內容，不鏡射真實螢幕
+        int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
+        virtualDisplay = dm.createVirtualDisplay("AVDWebRecord", WIDTH, HEIGHT, DENSITY_DPI,
+                recorder.getSurface(), flags);
+        if (virtualDisplay == null) throw new IllegalStateException("無法建立虛擬螢幕");
+        presentation = new WebPresentation(this, virtualDisplay.getDisplay(), url);
+        presentation.show();
+    }
+
+    private MediaRecorder createRecorder() throws Exception {
+        MediaRecorder r = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ? new MediaRecorder(this) : new MediaRecorder();
+        if (withAudio) r.setAudioSource(MediaRecorder.AudioSource.MIC);
+        r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        r.setVideoSize(WIDTH, HEIGHT);
+        r.setVideoFrameRate(ScreenRecordProfile.FRAME_RATE);
+        r.setVideoEncodingBitRate(ScreenRecordProfile.bitRate(WIDTH, HEIGHT));
+        if (withAudio) {
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            r.setAudioEncodingBitRate(ScreenRecordProfile.AUDIO_BIT_RATE);
+            r.setAudioSamplingRate(ScreenRecordProfile.AUDIO_SAMPLE_RATE);
+            r.setAudioChannels(1);
+        }
+        output.applyTo(r);
+        r.prepare();
+        return r;
+    }
+
+    /** 放在虛擬螢幕上的視窗，內容只有一個 WebView。 */
+    private final class WebPresentation extends Presentation {
+        private final String url;
+
+        WebPresentation(Context outer, Display display, String url) {
+            super(outer, display, android.R.style.Theme_Black_NoTitleBar);
+            this.url = url;
+        }
+
+        @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            webView = new WebView(getContext());
+            webView.setBackgroundColor(Color.BLACK);
+            setContentView(webView, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (getWindow() != null) {
+                getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+                getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            }
+            WebSettings ws = webView.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            ws.setMediaPlaybackRequiresUserGesture(false); // 讓 play() 不必等使用者點擊
+            ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+            webView.addJavascriptInterface(new Bridge(), "AvdRec");
+            webView.setWebChromeClient(new WebChromeClient());
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageFinished(WebView view, String finishedUrl) {
+                    view.evaluateJavascript(WebRecordScript.SOURCE, null);
+                }
+            });
+            webView.loadUrl(url);
+        }
+    }
+
+    // ---- 網頁回報 ----
+
+    private final class Bridge {
+        @JavascriptInterface
+        public void onEvent(final String type, final String json) {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    handleWebEvent(type, json);
+                }
+            });
+        }
+    }
+
+    private void handleWebEvent(String type, String json) {
+        switch (type) {
+            case "ready":
+                if (phase == Phase.LOADING) beginRecording();
+                break;
+            case "playing":
+                if (phase == Phase.STARTING) {
+                    main.removeCallbacks(playTimeout);
+                    phase = Phase.PLAYING;
+                }
+                break;
+            case "ended":
+                if (phase == Phase.PLAYING && recording) finishRecording();
+                break;
+            case "playError":
+                if (phase == Phase.STARTING && playRetries < MAX_PLAY_RETRIES) {
+                    playRetries++;
+                    Log.w(TAG, "play() 被拒，重試 " + playRetries + "：" + json);
+                    main.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            callPlay();
+                        }
+                    }, 2000L);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** 找到影片：先開始錄影，再要求播放（開頭才不會漏）。 */
+    private void beginRecording() {
+        main.removeCallbacks(findTimeout);
+        try {
+            recorder.start();
+        } catch (Exception e) {
+            Log.e(TAG, "MediaRecorder.start 失敗", e);
+            fail("無法開始錄影：" + e.getMessage());
+            return;
+        }
+        recording = true;
+        phase = Phase.STARTING;
+        ScreenRecordManager.get().onStarted(output.name, maxDurationSec, withAudio);
+        updateNotification(buildNotification("錄影中，可以繼續使用手機"));
+        main.postDelayed(autoStopTask, maxDurationSec * 1000L);
+        main.postDelayed(playTimeout, PLAY_TIMEOUT_MS);
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                callPlay();
+            }
+        }, 600L);
+    }
+
+    private void callPlay() {
+        if (webView != null && phase == Phase.STARTING) {
+            webView.evaluateJavascript("window.__avdPlay&&window.__avdPlay()", null);
+        }
+    }
+
+    // ---- 結束 ----
+
+    /** 停止並存檔（播完、時長上限、使用者停止）。 */
+    private void finishRecording() {
+        if (phase == Phase.ENDING) return;
+        phase = Phase.ENDING;
+        recording = false;
+        boolean valid = false;
+        try {
+            recorder.stop();
+            valid = true;
+        } catch (RuntimeException e) {
+            // 錄得太短，沒有任何畫面時 stop() 會丟例外
+            Log.w(TAG, "MediaRecorder.stop 失敗（可能錄得太短）", e);
+        }
+        releaseAll();
+        if (valid) valid = output != null && output.finalizeOutput();
+        if (valid) {
+            ScreenRecordManager.get().onSaved(output.name, output.uriString(), RecordOutput.LOCATION, autoStopped);
+            notifyDone("錄影已儲存", output.name + "（" + RecordOutput.LOCATION + "）");
+        } else {
+            if (output != null) output.discard();
+            ScreenRecordManager.get().onFailed("錄影時間太短，沒有儲存");
+        }
+        endService();
+    }
+
+    /** 失敗：停止並刪掉半成品。 */
+    private void fail(String message) {
+        if (phase == Phase.ENDING) return;
+        phase = Phase.ENDING;
+        recording = false;
+        releaseAll();
+        if (output != null) output.discard();
+        ScreenRecordManager.get().onFailed(message);
+        notifyDone("網頁錄影失敗", message);
+        endService();
+    }
+
+    /** 使用者在尚未開始錄影時取消：不產生檔案，也不當成錯誤。 */
+    private void cancel(String message) {
+        if (phase == Phase.ENDING) return;
+        phase = Phase.ENDING;
+        recording = false;
+        releaseAll();
+        if (output != null) output.discard();
+        ScreenRecordManager.get().onCancelled();
+        endService();
+    }
+
+    private void endService() {
+        main.removeCallbacksAndMessages(null);
+        stopForegroundCompat();
+        stopSelf();
+    }
+
+    private void releaseAll() {
+        main.removeCallbacks(autoStopTask);
+        main.removeCallbacks(findTimeout);
+        main.removeCallbacks(playTimeout);
+        try {
+            if (presentation != null) presentation.dismiss();
+        } catch (Exception e) {
+            Log.w(TAG, "關閉 Presentation 失敗", e);
+        }
+        presentation = null;
+        try {
+            if (webView != null) {
+                webView.loadUrl("about:blank");
+                webView.destroy();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "釋放 WebView 失敗", e);
+        }
+        webView = null;
+        try {
+            if (virtualDisplay != null) virtualDisplay.release();
+        } catch (Exception e) {
+            Log.w(TAG, "釋放 VirtualDisplay 失敗", e);
+        }
+        virtualDisplay = null;
+        try {
+            if (recorder != null) recorder.release();
+        } catch (Exception e) {
+            Log.w(TAG, "釋放 MediaRecorder 失敗", e);
+        }
+        recorder = null;
+        if (output != null) output.closeFd();
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception e) {
+            Log.w(TAG, "釋放 WakeLock 失敗", e);
+        }
+        wakeLock = null;
+    }
+
+    private void acquireWakeLock() {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm == null) return;
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "avd::WebRecordWakeLock");
+        wakeLock.setReferenceCounted(false);
+        // 螢幕關掉後仍要繼續播放與錄影；設上限避免異常時永久持有
+        wakeLock.acquire((maxDurationSec + 300L) * 1000L);
+    }
+
+    // ---- 通知 ----
+
+    private void goForeground(Notification notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            if (withAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            startForeground(NOTIFICATION_ID, notification, type);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private void updateNotification(Notification notification) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null) nm.notify(NOTIFICATION_ID, notification);
+    }
+
+    private void notifyDone(String title, String text) {
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm == null) return;
+            nm.notify(DONE_NOTIFICATION_ID, new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setSmallIcon(android.R.drawable.presence_video_online)
+                    .setContentIntent(RadioAlarmScheduler.buildShowIntent(this))
+                    .setAutoCancel(true)
+                    .build());
+        } catch (Exception e) {
+            Log.w(TAG, "無法顯示完成通知", e);
+        }
+    }
+
+    private Notification buildNotification(String text) {
+        Intent stopIntent = new Intent(this, WebRecordService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPending = PendingIntent.getService(
+                this, 2, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("背景錄製網頁影片")
+                .setContentText(text)
+                .setSubText(withAudio ? "含麥克風聲音" : null)
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setContentIntent(RadioAlarmScheduler.buildShowIntent(this))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .addAction(0, "停止", stopPending)
+                .build();
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        manager.createNotificationChannel(
+                new NotificationChannel(CHANNEL_ID, "螢幕錄影", NotificationManager.IMPORTANCE_LOW));
+    }
+
+    @SuppressWarnings("deprecation")
+    private void stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(Service.STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "stopForeground 失敗", e);
+        }
+    }
+}

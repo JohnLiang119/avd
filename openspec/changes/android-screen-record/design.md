@@ -35,10 +35,13 @@ API 29+ 以 `MediaStore.Video` 寫入 `Movies/AVD`，錄製期間 `IS_PENDING=1`
 麥克風權限只在使用者開啟選項時請求；被拒時不阻擋錄影，原生端以 `audio=false` 回報，前端提示「這次只錄畫面」。
 手機內部播放的聲音需要 AudioPlaybackCapture 加自行編碼，不在本次範圍。
 
-### D9 錄網頁影片：App 內 WebView + 腳本控制，先錄影再播放
-為了能「自動播放、偵測結束」，網頁必須在 AVD 自己的 WebView 裡開啟（外部瀏覽器無法控制）。`WebRecordActivity`
-以 `sensorLandscape` 全螢幕開啟，避免錄出直向黑邊影片；系統列隱藏、沒有自己的控制項，免得被錄進去。
-順序為：載入網頁 → 腳本回報找到 video（`ready`）→ 螢幕擷取授權 → 錄影服務回報已開始 → 才呼叫 `video.play()`
-（`mediaPlaybackRequiresUserGesture=false`），這樣開頭不會漏。螢幕尺寸由活動指定給服務，不依賴服務自己查詢的旋轉狀態。
-`ScreenRecordManager` 改為多監聽者（外掛與網頁錄影頁面都要聽）。結束由 `ended`（含廣告防誤判）、時長上限或返回鍵觸發，
-最後以原生 Toast 顯示存檔結果（AVD 畫面在背景時 JS 事件可能收不到）。腳本以 `AvdRec` 橋接回報，網址只接受 http／https。
+### D9 錄網頁影片：虛擬螢幕 + Presentation，先錄影再播放（背景進行）
+先前版本以全螢幕橫向 Activity 開網頁並錄真實螢幕，錄影期間手機被占滿、不能用別的 App；改為在背景的虛擬螢幕上播放：
+`WebRecordService`（前景服務，型別 `mediaPlayback`，錄麥克風時加 `microphone`）建立 1920×1080、2x 密度的 `VirtualDisplay`
+（旗標 `PRESENTATION | OWN_CONTENT_ONLY`），其 Surface 就是 `MediaRecorder` 的輸入；網頁放在該螢幕的 `Presentation` 視窗裡。
+錄的不是真實螢幕，所以**不需要 MediaProjection 授權**，使用者可以照常使用手機。
+順序為：載入網頁 → 腳本回報找到 video（`ready`）→ `recorder.start()` → 呼叫 `video.play()`
+（`mediaPlaybackRequiresUserGesture=false`），開頭不會漏。失敗（找不到影片、沒開始播放、無法建立虛擬螢幕）一律刪除半成品，不留壞檔。
+結束由 `ended`（含廣告防誤判）、時長上限或停止鈕觸發；存檔後以通知告知。外掛與服務共用 `ScreenRecordManager`（多監聽者，含「準備中」狀態），
+輸出檔的建立與收尾抽成 `RecordOutput` 與螢幕錄影共用。腳本以 `AvdRec` 橋接回報，網址只接受 http／https。
+風險：Presentation 與虛擬螢幕在各家手機（尤其是廠商改過的系統）上的行為不一，需實機驗證；若手機不支援，會提示「這支手機無法背景錄製網頁」。

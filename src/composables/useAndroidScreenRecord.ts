@@ -37,8 +37,8 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
   let listener: PluginListenerHandle | null = null;
 
   const recording = computed(() => !!status.value?.recording);
-  /** 倒數或錄製中：按鈕此時的作用是「停止／取消」。 */
-  const active = computed(() => recording.value || !!status.value?.countdown);
+  /** 準備、倒數或錄製中：按鈕此時的作用是「停止／取消」。 */
+  const active = computed(() => recording.value || !!status.value?.countdown || !!status.value?.preparing);
   const buttonLabel = computed(() => recordButtonLabel(status.value, now.value, ACTION_GLYPH.stop));
 
   const syncTicker = () => {

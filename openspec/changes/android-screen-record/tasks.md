@@ -27,12 +27,12 @@
 - [x] 2c.2 前端：「錄製聲音」開關、`buildStartOptions` 帶 `audio`、被拒提示 `audioFallbackNotice` 與 vitest。
 - [x] 2c.3 驗證、進版（v1.0.153）、雲端編譯、合併。
 
-## 2d. 錄製網頁影片（自動化）
+## 2d. 錄製網頁影片（背景虛擬螢幕）
 
-- [x] 2d.1 原生端：`WebRecordActivity`（橫向全螢幕 WebView、授權、先錄後播、結束／逾時／返回處理）、`WebRecordScript`（找 video、撐滿、ended 防廣告誤判）、`ScreenRecordPlugin.recordWeb`、`ScreenRecordManager` 多監聽者、服務接受指定尺寸、Manifest 宣告。
+- [x] 2d.1 原生端：`WebRecordService`（VirtualDisplay + Presentation + WebView、先錄後播、結束／逾時／停止、通知）、`WebRecordScript`、`RecordOutput`（與螢幕錄影共用）、`ScreenRecordPlugin.recordWeb`、`ScreenRecordManager` 多監聽者與「準備中」、Manifest 宣告；移除全螢幕的 `WebRecordActivity`。
 - [x] 2d.2 純函式與 JUnit：`isHttpUrl`、`webMaxDurationSec`；腳本以瀏覽器模擬驗證（找到影片、廣告→正片不誤停、真的播完才回報）。
-- [x] 2d.3 前端：`extractWebUrl`、`buildWebRecordOptions`、`recordWeb`、網址列「●」鈕、`ACTION_GLYPH.record` 與 vitest。
-- [x] 2d.4 驗證、進版（v1.0.154）、雲端編譯、合併。
+- [x] 2d.3 前端：`extractWebUrl`、`buildWebRecordOptions`、`recordWeb`、「準備中」按鈕狀態、網址列「●」鈕、`ACTION_GLYPH.record` 與 vitest。
+- [x] 2d.4 驗證、進版（v1.0.155）、雲端編譯、合併；**實機驗證虛擬螢幕與 Presentation（待使用者回報）**。
 
 ## 3. 驗證與發布
 

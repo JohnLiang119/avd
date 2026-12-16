@@ -75,15 +75,12 @@
             android:exported="false" />
 
         <!--
-            錄網頁影片（android-screen-record design.md D9）：全螢幕橫向的網頁播放頁，
-            自行處理螢幕擷取授權並控制錄影。不鎖定 sensorLandscape 的話錄出來會是直向的黑邊影片。
+            背景錄網頁影片（android-screen-record design.md D9）：網頁在虛擬螢幕上播放並錄下，
+            不占用真實螢幕。前景服務型別 mediaPlayback（播放網頁影片），錄麥克風時再加 microphone。
         -->
-        <activity
-            android:name=".WebRecordActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density|uiMode"
-            android:screenOrientation="sensorLandscape"
-            android:theme="@style/AppTheme.NoActionBar"
-            android:launchMode="singleTop"
+        <service
+            android:name=".WebRecordService"
+            android:foregroundServiceType="mediaPlayback|microphone"
             android:exported="false" />
 
         <!--

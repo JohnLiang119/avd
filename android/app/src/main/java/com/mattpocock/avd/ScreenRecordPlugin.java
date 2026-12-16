@@ -73,7 +73,7 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
     }
 
     /**
-     * 錄網頁影片（design.md D9）：開啟全螢幕網頁、自動錄影並播放，播完自動停止存檔。
+     * 錄網頁影片（design.md D9）：在背景的虛擬螢幕開啟網頁、自動錄影並播放，播完自動停止存檔，不占用真實螢幕。
      * 參數：url（必填，http／https）、maxDurationSec、audio。權限流程與 start 相同。
      */
     @PluginMethod
@@ -126,21 +126,13 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
     }
 
     private void launchWebRecorder(PluginCall call) {
-        try {
-            boolean audio = Boolean.TRUE.equals(call.getBoolean("audio", false)) && microphoneGranted();
-            Intent intent = new Intent(getContext(), WebRecordActivity.class);
-            intent.putExtra(WebRecordActivity.EXTRA_URL, call.getString("url").trim());
-            intent.putExtra(WebRecordActivity.EXTRA_MAX_SEC,
-                    ScreenRecordProfile.webMaxDurationSec(call.getInt("maxDurationSec", 0)));
-            intent.putExtra(WebRecordActivity.EXTRA_AUDIO, audio);
-            getActivity().startActivity(intent);
-            JSObject ret = new JSObject();
-            ret.put("audio", audio);
-            call.resolve(ret);
-        } catch (Exception e) {
-            Log.e(TAG, "無法開啟網頁錄影", e);
-            call.reject("無法開啟網頁錄影: " + e.getMessage());
-        }
+        boolean audio = Boolean.TRUE.equals(call.getBoolean("audio", false)) && microphoneGranted();
+        WebRecordService.start(getContext(), call.getString("url").trim(),
+                ScreenRecordProfile.webMaxDurationSec(call.getInt("maxDurationSec", 0)), audio);
+        // 實際開始與否由 recordStatus 事件通知；回報這次是否會錄聲音
+        JSObject ret = new JSObject();
+        ret.put("audio", audio);
+        call.resolve(ret);
     }
 
     private void requestCapture(PluginCall call) {
@@ -184,7 +176,9 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
 
     @PluginMethod
     public void stop(PluginCall call) {
+        // 兩種錄影只會有一種在進行；對沒在進行的那個送出停止是無害的
         ScreenRecordService.stop(getContext());
+        WebRecordService.stop(getContext());
         call.resolve();
     }
 }
