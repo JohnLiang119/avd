@@ -32,7 +32,7 @@
 - [x] 2d.1 原生端：`WebRecordService`（VirtualDisplay + Presentation + WebView、先錄後播、結束／逾時／停止、通知）、`WebRecordScript`、`RecordOutput`（與螢幕錄影共用）、`ScreenRecordPlugin.recordWeb`、`ScreenRecordManager` 多監聽者與「準備中」、Manifest 宣告；移除全螢幕的 `WebRecordActivity`。
 - [x] 2d.2 純函式與 JUnit：`isHttpUrl`、`webMaxDurationSec`；腳本以瀏覽器模擬驗證（找到影片、廣告→正片不誤停、真的播完才回報）。
 - [x] 2d.3 前端：`extractWebUrl`、`buildWebRecordOptions`、`recordWeb`、「準備中」按鈕狀態、網址列「●」鈕、`ACTION_GLYPH.record` 與 vitest。
-- [ ] 2d.4 驗證、進版（v1.0.155）、雲端編譯、合併；**實機驗證虛擬螢幕與 Presentation（待使用者回報）**。
+- [x] 2d.4 驗證、進版（v1.0.155）、雲端編譯、合併；**實機驗證虛擬螢幕與 Presentation（待使用者回報）**。
 
 ## 3. 驗證與發布
 
