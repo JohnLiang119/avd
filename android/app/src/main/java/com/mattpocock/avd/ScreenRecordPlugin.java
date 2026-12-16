@@ -244,7 +244,16 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
                 call.reject("這支手機不支援螢幕錄影", "UNSUPPORTED");
                 return;
             }
-            startActivityForResult(call, mpm.createScreenCaptureIntent(), "captureResult");
+            Intent consent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Android 14 起授權視窗預設是「分享單一應用程式的畫面」：對螢幕錄影與內部音訊都不對
+                // （選單一 App 後，那個 App 關掉投影就停）。固定為整個螢幕，視窗也就不再有範圍選項。
+                consent = mpm.createScreenCaptureIntent(
+                        android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay());
+            } else {
+                consent = mpm.createScreenCaptureIntent();
+            }
+            startActivityForResult(call, consent, "captureResult");
         } catch (Exception e) {
             Log.e(TAG, "無法開啟螢幕擷取授權", e);
             call.reject("無法開始錄影: " + e.getMessage());
