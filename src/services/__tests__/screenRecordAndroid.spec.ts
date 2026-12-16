@@ -20,6 +20,7 @@ import {
   normalizeAudioMode,
   describeBatchDelete,
   parseStartSeconds,
+  recordingCastTarget,
   effectiveMute,
   type RecordStatus,
 } from '../screenRecordAndroid';
@@ -312,5 +313,12 @@ describe('parseStartSeconds（續錄起始位置）', () => {
     expect(buildWebRecordOptions('https://a.com', 0, 'internal', true, true, '5:30'))
       .toMatchObject({ startAtSec: 330, lockVolume: true, mute: true });
     expect(buildWebRecordOptions('https://a.com', 0, 'mic', true, true, 10)).toMatchObject({ lockVolume: false });
+  });
+});
+
+describe('recordingCastTarget（投影到電視）', () => {
+  it('用清單的 URI 當播放地址，標題去掉 .mp4', () => {
+    expect(recordingCastTarget({ id: 'content://media/external/video/media/42', name: 'AVD錄影_20261216_160000.mp4' }))
+      .toEqual({ mediaUri: 'content://media/external/video/media/42', title: 'AVD錄影_20261216_160000' });
   });
 });

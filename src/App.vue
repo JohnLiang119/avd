@@ -1542,6 +1542,14 @@
               <div style="font-size: 12px; color: #64748b; margin-top: 2px;">{{ describeRecordingItem(item) }}</div>
             </div>
             <van-button
+              v-if="!androidRec.selecting.value && canCastToTv"
+              size="mini"
+              :title="`在電視上播放 ${item.name}`"
+              :aria-label="`投影 ${item.name} 到電視`"
+              :style="GLYPH_BUTTON_STYLE"
+              @click="castRecording(item)"
+            >{{ ACTION_GLYPH.cast }}</van-button>
+            <van-button
               v-if="!androidRec.selecting.value"
               size="mini"
               :title="`刪除 ${item.name}`"
@@ -2434,6 +2442,8 @@ import {
   sanitizeMaxMinutes,
   sanitizeDelaySeconds,
   describeRecordingItem,
+  recordingCastTarget,
+  type RecordingItem,
 } from './services/screenRecordAndroid';
 import { LocalStorageAdapter, TauriStoreAdapter, localStorageLegacyFallback } from './composables/storageAdapters';
 import {
@@ -6530,6 +6540,25 @@ const castVideo = async (task: DownloadTask) => {
     showToast({ message: `連不上「${tv.name}」，請確認電視已開機，或改選其他電視`, duration: 4000 });
     openTvPicker(task, devices);
   }
+};
+
+/** 已錄影片投影到電視：沿用下載影片的投放流程（記住的電視、找不到時重新搜尋、控制面板）。 */
+const castRecording = async (item: RecordingItem) => {
+  const target = recordingCastTarget(item);
+  showRecordings.value = false; // 關掉清單，投放控制面板才看得到
+  await castVideo({
+    id: -1,
+    url: '',
+    title: target.title,
+    status: 'done',
+    progress: 100,
+    eta: '',
+    line: '',
+    path: '',
+    errorMsg: '',
+    mediaUri: target.mediaUri,
+    isAudio: false,
+  } as unknown as DownloadTask);
 };
 
 const chooseTv = async (tv: RememberedTv) => {
