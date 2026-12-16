@@ -1214,6 +1214,16 @@
         <van-cell-group inset style="margin: 0; border: 1px solid #e2e8f0;">
           <van-cell title="App 版本" :value="`v${version}`" is-link @click="handleManualCheckUpdate" />
           <van-cell title="yt-dlp" :value="ytDlpVersion" :label="`更新: ${ytDlpLastUpdate}`" is-link @click="handleManualUpdateYtDlp" title-style="flex: none; margin-right: 16px;" />
+          <van-cell title="開啟 App 時檢查更新" center label="每次打開 App 自動查有沒有新版；關閉後只能手動點上面的「App 版本」檢查">
+            <template #right-icon>
+              <van-switch v-model="updateCheckOnStartup" size="18px" aria-label="開啟 App 時檢查更新" />
+            </template>
+          </van-cell>
+          <van-cell title="有新版直接更新" center label="發現新版時不用再按「立即更新」，直接下載並開啟安裝（Android 仍需你在系統安裝畫面按確認）">
+            <template #right-icon>
+              <van-switch v-model="updateAutoInstall" size="18px" :disabled="!updateCheckOnStartup" aria-label="有新版直接更新" />
+            </template>
+          </van-cell>
           <van-cell title="測試版更新" center label="Pre-release">
             <template #right-icon>
               <van-switch v-model="testModeEnabled" size="18px" />
@@ -2477,8 +2487,14 @@ const handleManualCheckUpdate = async () => {
   }
 };
 
+// 版本更新的兩個開關（設定面板「版本與更新」）：
+// 啟動時檢查更新（預設開，維持原本行為）；發現新版時直接開始下載安裝（預設關，要自動就打開）
+const updateCheckOnStartup = storage.defineSetting('avd_update_check_on_startup', true);
+const updateAutoInstall = storage.defineSetting('avd_update_auto_install', false);
+
 // 啟動時靜默檢查更新 (背景執行，不打擾)
 const checkUpdateOnStartup = async () => {
+  if (!updateCheckOnStartup.value) return;
   try {
     const res = await UpdateService.checkForUpdates(version, 5000);
     if (res.hasUpdate) {
@@ -2487,6 +2503,7 @@ const checkUpdateOnStartup = async () => {
       isUpdating.value = false;
       updateStatusText.value = '';
       showUpdateModal.value = true;
+      if (updateAutoInstall.value) void startDownloadAndInstall();
     }
   } catch (e) {
     // 靜默忽略離線或超時
@@ -2564,9 +2581,6 @@ const openBrowserRelease = () => {
     UpdateService.openReleasePage(updateInfo.value.htmlUrl);
   }
 };
-
-// 啟動時觸發背景靜默檢查
-checkUpdateOnStartup();
 
 const isTvMode = storage.defineSetting('avd_tv_mode', false);
 
@@ -2731,6 +2745,8 @@ const fetchRemoteTasks = async () => {
 onMounted(async () => {
   networkStatus.start();
   await storage.hydrate();
+  // 設定讀回後才檢查更新，才看得到使用者關掉的開關
+  void checkUpdateOnStartup();
 
   if (taskStore.trimmedOnRestore.value > 0) {
     showToast(`已自動清理 ${taskStore.trimmedOnRestore.value} 筆較舊的任務紀錄`);
