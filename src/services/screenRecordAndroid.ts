@@ -287,3 +287,8 @@ export function describeBatchDelete(ok: number, failed: number): string {
   if (ok <= 0) return `${failed} 個影片無法刪除，請到相簿或檔案管理員刪除`;
   return `已刪除 ${ok} 個，另有 ${failed} 個無法刪除，請到相簿或檔案管理員刪除`;
 }
+
+/** 把錄影檔轉成投放到電視需要的「播放地址＋標題」（地址就是清單裡的 content:// URI，投放服務可直接讀取）。 */
+export function recordingCastTarget(item: Pick<RecordingItem, 'id' | 'name'>): { mediaUri: string; title: string } {
+  return { mediaUri: item.id, title: item.name.replace(/\.mp4$/i, '') };
+}
