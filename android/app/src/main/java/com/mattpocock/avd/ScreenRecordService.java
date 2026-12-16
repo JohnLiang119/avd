@@ -6,8 +6,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -16,23 +14,16 @@ import android.hardware.display.VirtualDisplay;
 import android.media.MediaRecorder;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
-import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.ParcelFileDescriptor;
-import android.provider.MediaStore;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.WindowManager;
 
 import androidx.core.app.NotificationCompat;
 
-import java.io.File;
-import java.util.Date;
-import java.util.TimeZone;
 
 /**
  * 螢幕錄影的前景服務（android-screen-record design.md D2、D3、D5）。
@@ -46,7 +37,7 @@ public class ScreenRecordService extends Service {
     private static final String TAG = "ScreenRecordService";
     private static final String CHANNEL_ID = "ScreenRecordChannel";
     private static final int NOTIFICATION_ID = 4106;
-    private static final String LOCATION = "Movies/AVD";
+    private static final String LOCATION = RecordOutput.LOCATION;
 
     private static final String ACTION_START = "com.mattpocock.avd.screenrecord.START";
     private static final String ACTION_STOP = "com.mattpocock.avd.screenrecord.STOP";
@@ -55,8 +46,6 @@ public class ScreenRecordService extends Service {
     private static final String EXTRA_MAX_SEC = "maxDurationSec";
     private static final String EXTRA_DELAY_SEC = "delaySec";
     private static final String EXTRA_AUDIO = "audio";
-    private static final String EXTRA_WIDTH = "width";
-    private static final String EXTRA_HEIGHT = "height";
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -64,9 +53,7 @@ public class ScreenRecordService extends Service {
     private MediaProjection.Callback projectionCallback;
     private VirtualDisplay virtualDisplay;
     private MediaRecorder recorder;
-    private ParcelFileDescriptor outputFd;
-    private Uri outputUri; // API 29+ 的 MediaStore 項目
-    private File outputFile; // API 24–28 的檔案
+    private RecordOutput output;
     private String outputName = "";
     private boolean recording;
     /** 授權後等待倒數結束、尚未開始錄影。 */
@@ -75,18 +62,10 @@ public class ScreenRecordService extends Service {
     private int maxDurationSec;
     /** 本次是否錄麥克風（design.md D8）。 */
     private boolean withAudio;
-    /** 由呼叫端指定的螢幕尺寸（橫向網頁錄影用）；0 表示由服務自己查。 */
-    private int forcedWidth;
-    private int forcedHeight;
     private Runnable pendingBegin;
     private Runnable autoStopTask;
 
     static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec, boolean audio) {
-        start(context, resultCode, data, maxDurationSec, delaySec, audio, 0, 0);
-    }
-
-    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec,
-                      boolean audio, int width, int height) {
         Intent intent = new Intent(context, ScreenRecordService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
@@ -94,8 +73,6 @@ public class ScreenRecordService extends Service {
         intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.clampMaxDurationSec(maxDurationSec));
         intent.putExtra(EXTRA_DELAY_SEC, ScreenRecordProfile.clampDelaySec(delaySec));
         intent.putExtra(EXTRA_AUDIO, audio);
-        intent.putExtra(EXTRA_WIDTH, width);
-        intent.putExtra(EXTRA_HEIGHT, height);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -148,8 +125,6 @@ public class ScreenRecordService extends Service {
         maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(intent.getIntExtra(EXTRA_MAX_SEC, 0));
         int delaySec = ScreenRecordProfile.clampDelaySec(intent.getIntExtra(EXTRA_DELAY_SEC, 0));
         withAudio = intent.getBooleanExtra(EXTRA_AUDIO, false);
-        forcedWidth = intent.getIntExtra(EXTRA_WIDTH, 0);
-        forcedHeight = intent.getIntExtra(EXTRA_HEIGHT, 0);
         if (delaySec <= 0) {
             beginRecording(resultCode, data);
             return START_NOT_STICKY;
@@ -228,8 +203,7 @@ public class ScreenRecordService extends Service {
             };
             projection.registerCallback(projectionCallback, main);
 
-            int[] screen = forcedWidth > 0 && forcedHeight > 0
-                    ? new int[]{forcedWidth, forcedHeight} : screenSize(this);
+            int[] screen = screenSize(this);
             int[] size = ScreenRecordProfile.outputSize(screen[0], screen[1]);
             prepareOutput();
             recorder = createRecorder(size[0], size[1]);
@@ -273,8 +247,8 @@ public class ScreenRecordService extends Service {
         }
     }
 
-    /** 螢幕目前的實際像素尺寸（含系統列）；服務與網頁錄影頁面共用。 */
-    static int[] screenSize(Context context) {
+    /** 螢幕目前的實際像素尺寸（含系統列）。 */
+    private static int[] screenSize(Context context) {
         WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
         if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Rect b = wm.getMaximumWindowMetrics().getBounds();
@@ -291,24 +265,8 @@ public class ScreenRecordService extends Service {
 
     /** 決定輸出位置並開啟檔案描述元（design.md D3）。 */
     private void prepareOutput() throws Exception {
-        outputName = ScreenRecordProfile.fileName(new Date(), TimeZone.getDefault());
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContentResolver resolver = getContentResolver();
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Video.Media.DISPLAY_NAME, outputName);
-            values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-            values.put(MediaStore.Video.Media.RELATIVE_PATH, LOCATION);
-            values.put(MediaStore.Video.Media.IS_PENDING, 1);
-            outputUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
-            if (outputUri == null) throw new IllegalStateException("無法在 " + LOCATION + " 建立檔案");
-            outputFd = resolver.openFileDescriptor(outputUri, "rw");
-            if (outputFd == null) throw new IllegalStateException("無法寫入 " + LOCATION);
-        } else {
-            File dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
-            if (dir == null) throw new IllegalStateException("沒有可用的儲存空間");
-            if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("無法建立資料夾");
-            outputFile = new File(dir, outputName);
-        }
+        output = RecordOutput.create(this);
+        outputName = output.name;
     }
 
     private MediaRecorder createRecorder(int width, int height) throws Exception {
@@ -328,11 +286,7 @@ public class ScreenRecordService extends Service {
             r.setAudioSamplingRate(ScreenRecordProfile.AUDIO_SAMPLE_RATE);
             r.setAudioChannels(1);
         }
-        if (outputFd != null) {
-            r.setOutputFile(outputFd.getFileDescriptor());
-        } else {
-            r.setOutputFile(outputFile.getAbsolutePath());
-        }
+        output.applyTo(r);
         r.prepare();
         return r;
     }
@@ -360,7 +314,7 @@ public class ScreenRecordService extends Service {
         String uriText = null;
         if (valid) {
             valid = finalizeOutput();
-            uriText = outputUri == null ? "" : outputUri.toString();
+            uriText = output == null ? "" : output.uriString();
         } else {
             discardOutput();
         }
@@ -408,37 +362,15 @@ public class ScreenRecordService extends Service {
         }
         projection = null;
         projectionCallback = null;
-        try {
-            if (outputFd != null) outputFd.close();
-        } catch (Exception e) {
-            Log.w(TAG, "關閉輸出檔失敗", e);
-        }
-        outputFd = null;
+        if (output != null) output.closeFd();
     }
 
-    /** API 29+ 把 IS_PENDING 設回 0 讓相簿看得到；回傳是否成功。 */
     private boolean finalizeOutput() {
-        if (outputUri == null) return outputFile != null && outputFile.exists();
-        try {
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Video.Media.IS_PENDING, 0);
-            getContentResolver().update(outputUri, values, null, null);
-            return true;
-        } catch (Exception e) {
-            Log.e(TAG, "無法完成檔案", e);
-            return false;
-        }
+        return output != null && output.finalizeOutput();
     }
 
     private void discardOutput() {
-        try {
-            if (outputUri != null) getContentResolver().delete(outputUri, null, null);
-            if (outputFile != null && outputFile.exists() && !outputFile.delete()) {
-                Log.w(TAG, "無法刪除半成品檔案");
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "刪除半成品失敗", e);
-        }
+        if (output != null) output.discard();
     }
 
     @SuppressWarnings("deprecation")

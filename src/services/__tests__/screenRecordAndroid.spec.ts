@@ -166,3 +166,12 @@ describe('buildWebRecordOptions', () => {
     expect(buildWebRecordOptions('https://a.com/v', '', 'yes')).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false });
   });
 });
+
+describe('網頁錄影準備中的按鈕文字', () => {
+  it('載入頁面、尚未開始錄時顯示「準備中」', () => {
+    expect(recordButtonLabel({ recording: false, preparing: true, startedAt: 0, fileName: '' }, 0, '■')).toBe('準備中');
+  });
+  it('開始錄之後改顯示計時，不再是準備中', () => {
+    expect(recordButtonLabel({ recording: true, preparing: false, startedAt: 1_000_000, fileName: 'a.mp4' }, 1_005_000, '■')).toBe('■ 00:05');
+  });
+});
