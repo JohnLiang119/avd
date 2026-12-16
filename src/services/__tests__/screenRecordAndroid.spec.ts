@@ -19,6 +19,7 @@ import {
   isUserCancelled,
   normalizeAudioMode,
   describeBatchDelete,
+  parseStartSeconds,
   effectiveMute,
   type RecordStatus,
 } from '../screenRecordAndroid';
@@ -105,11 +106,11 @@ describe('時間控制設定', () => {
     expect(sanitizeDelaySeconds(100)).toBe(30);
   });
   it('buildStartOptions：分鐘轉成秒，倒數維持秒', () => {
-    expect(buildStartOptions(17, 7)).toEqual({ maxDurationSec: 1020, delaySec: 7, audio: false, audioMode: 'off', mute: false });
-    expect(buildStartOptions(0, 0)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false, audioMode: 'off', mute: false });
-    expect(buildStartOptions(720, 30)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false, audioMode: 'off', mute: false });
-    expect(buildStartOptions('', undefined)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false, audioMode: 'off', mute: false });
-    expect(buildStartOptions(99999, 99)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false, audioMode: 'off', mute: false });
+    expect(buildStartOptions(17, 7)).toEqual({ maxDurationSec: 1020, delaySec: 7, audio: false, audioMode: 'off', mute: false, lockVolume: false });
+    expect(buildStartOptions(0, 0)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false, audioMode: 'off', mute: false, lockVolume: false });
+    expect(buildStartOptions(720, 30)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false, audioMode: 'off', mute: false, lockVolume: false });
+    expect(buildStartOptions('', undefined)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false, audioMode: 'off', mute: false, lockVolume: false });
+    expect(buildStartOptions(99999, 99)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false, audioMode: 'off', mute: false, lockVolume: false });
   });
 });
 
@@ -171,9 +172,9 @@ describe('extractWebUrl', () => {
 
 describe('buildWebRecordOptions', () => {
   it('帶出網址、分鐘轉秒、audio 只有 true 才算', () => {
-    expect(buildWebRecordOptions('https://a.com/v', 10, true)).toEqual({ url: 'https://a.com/v', maxDurationSec: 600, audio: true, audioMode: 'mic', mute: false });
-    expect(buildWebRecordOptions('https://a.com/v', 0)).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false, audioMode: 'off', mute: false });
-    expect(buildWebRecordOptions('https://a.com/v', '', 'yes')).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false, audioMode: 'off', mute: false });
+    expect(buildWebRecordOptions('https://a.com/v', 10, true)).toEqual({ url: 'https://a.com/v', maxDurationSec: 600, audio: true, audioMode: 'mic', mute: false, lockVolume: false, startAtSec: 0 });
+    expect(buildWebRecordOptions('https://a.com/v', 0)).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false, audioMode: 'off', mute: false, lockVolume: false, startAtSec: 0 });
+    expect(buildWebRecordOptions('https://a.com/v', '', 'yes')).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false, audioMode: 'off', mute: false, lockVolume: false, startAtSec: 0 });
   });
 });
 
@@ -287,5 +288,29 @@ describe('describeBatchDelete', () => {
     expect(describeBatchDelete(3, 0)).toBe('已刪除 3 個影片');
     expect(describeBatchDelete(2, 1)).toContain('另有 1 個無法刪除');
     expect(describeBatchDelete(0, 2)).toContain('2 個影片無法刪除');
+  });
+});
+
+describe('parseStartSeconds（續錄起始位置）', () => {
+  it('秒數與「分:秒」「時:分:秒」', () => {
+    expect(parseStartSeconds(330)).toBe(330);
+    expect(parseStartSeconds('330')).toBe(330);
+    expect(parseStartSeconds('5:30')).toBe(330);
+    expect(parseStartSeconds('1:02:03')).toBe(3723);
+    expect(parseStartSeconds('0:45')).toBe(45);
+  });
+  it('空白、負數、無法解析都當 0，過大夾在 12 小時', () => {
+    expect(parseStartSeconds('')).toBe(0);
+    expect(parseStartSeconds(undefined)).toBe(0);
+    expect(parseStartSeconds(-5)).toBe(0);
+    expect(parseStartSeconds('abc')).toBe(0);
+    expect(parseStartSeconds('5:')).toBe(0);
+    expect(parseStartSeconds('1:2:3:4')).toBe(0);
+    expect(parseStartSeconds(999999)).toBe(43200);
+  });
+  it('buildWebRecordOptions 帶出 startAtSec 與 lockVolume', () => {
+    expect(buildWebRecordOptions('https://a.com', 0, 'internal', true, true, '5:30'))
+      .toMatchObject({ startAtSec: 330, lockVolume: true, mute: true });
+    expect(buildWebRecordOptions('https://a.com', 0, 'mic', true, true, 10)).toMatchObject({ lockVolume: false });
   });
 });

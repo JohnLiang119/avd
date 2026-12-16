@@ -68,6 +68,8 @@ public class WebRecordService extends Service {
     private static final String EXTRA_AUDIO = "audio";
     private static final String EXTRA_AUDIO_MODE = "audioMode";
     private static final String EXTRA_MUTE = "mute";
+    private static final String EXTRA_LOCK = "lockVolume";
+    private static final String EXTRA_START_AT = "startAtSec";
     private static final String EXTRA_RESULT_CODE = "resultCode";
     private static final String EXTRA_DATA = "data";
 
@@ -154,6 +156,9 @@ public class WebRecordService extends Service {
     /** 內部音訊（design.md D15）：需要一次螢幕擷取授權，只擷取本 App 自己的播放。 */
     private boolean internalAudioRequested;
     private boolean muteWhileRecording;
+    private boolean lockVolume;
+    /** 續錄：網頁影片開始播放前先跳到這個秒數（0＝從頭）。 */
+    private int startAtSec;
     private android.media.projection.MediaProjection projection;
     private android.media.projection.MediaProjection.Callback projectionCallback;
     private InternalAudio internalAudio;
@@ -199,7 +204,7 @@ public class WebRecordService extends Service {
         }
     };
 
-    static void start(Context context, String url, int maxDurationSec, String audioMode, boolean mute,
+    static void start(Context context, String url, int maxDurationSec, String audioMode, boolean mute, boolean lockVolume, int startAtSec,
                       int projectionResultCode, Intent projectionData) {
         Intent intent = new Intent(context, WebRecordService.class);
         intent.setAction(ACTION_START);
@@ -207,6 +212,8 @@ public class WebRecordService extends Service {
         intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.webMaxDurationSec(maxDurationSec));
         intent.putExtra(EXTRA_AUDIO_MODE, audioMode);
         intent.putExtra(EXTRA_MUTE, mute);
+        intent.putExtra(EXTRA_LOCK, lockVolume);
+        intent.putExtra(EXTRA_START_AT, Math.max(0, startAtSec));
         if (projectionData != null) {
             intent.putExtra(EXTRA_RESULT_CODE, projectionResultCode);
             intent.putExtra(EXTRA_DATA, projectionData);
@@ -267,6 +274,8 @@ public class WebRecordService extends Service {
         internalAudioRequested = "internal".equals(audioMode) && projectionData != null
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
         muteWhileRecording = internalAudioRequested && intent.getBooleanExtra(EXTRA_MUTE, false);
+        lockVolume = muteWhileRecording && intent.getBooleanExtra(EXTRA_LOCK, false);
+        startAtSec = Math.max(0, intent.getIntExtra(EXTRA_START_AT, 0));
         if (!ScreenRecordProfile.isHttpUrl(url)) {
             ScreenRecordManager.get().onFailed("網址不正確");
             stopSelf();
@@ -342,7 +351,7 @@ public class WebRecordService extends Service {
     private void startInternalAudio() {
         if (!internalAudioRequested || projection == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
         try {
-            internalAudio = InternalAudio.start(this, projection, true, muteWhileRecording);
+            internalAudio = InternalAudio.start(this, projection, true, muteWhileRecording, lockVolume);
             muteRefused = muteWhileRecording && !internalAudio.muteEffective;
         } catch (Exception e) {
             Log.e(TAG, "無法擷取內部音訊，這次只錄畫面", e);
@@ -418,7 +427,7 @@ public class WebRecordService extends Service {
             webView.setWebViewClient(new WebViewClient() {
                 @Override
                 public void onPageFinished(WebView view, String finishedUrl) {
-                    view.evaluateJavascript(WebRecordScript.SOURCE, null);
+                    view.evaluateJavascript("window.__avdStart=" + startAtSec + ";" + WebRecordScript.SOURCE, null);
                 }
             });
             webView.loadUrl(url);
@@ -455,6 +464,13 @@ public class WebRecordService extends Service {
                     }
                 } catch (Exception ignored) {
                     // 座標格式錯誤就略過
+                }
+                break;
+            case "seeked":
+                try {
+                    ScreenRecordManager.get().onStage("已跳到第 " + new JSONObject(json).optInt("sec", 0) + " 秒，等待播放…");
+                } catch (Exception ignored) {
+                    // 格式錯誤就略過
                 }
                 break;
             case "ready":

@@ -225,7 +225,8 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         boolean mute = "internal".equals(mode) && Boolean.TRUE.equals(call.getBoolean("mute", false));
         WebRecordService.start(getContext(), call.getString("url").trim(),
                 ScreenRecordProfile.webMaxDurationSec(call.getInt("maxDurationSec", 0)), mode, mute,
-                resultCode, projectionData);
+                mute && Boolean.TRUE.equals(call.getBoolean("lockVolume", false)),
+                Math.max(0, call.getInt("startAtSec", 0)), resultCode, projectionData);
         // 實際開始與否由 recordStatus 事件通知；回報這次實際的聲音來源
         JSObject ret = audioResult(call, mode);
         ret.put("muted", mute);
@@ -279,7 +280,8 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         // 要求錄音且麥克風權限已授予才錄；否則這次只錄畫面
         String mode = effectiveAudioMode(call);
         boolean mute = "internal".equals(mode) && Boolean.TRUE.equals(call.getBoolean("mute", false));
-        ScreenRecordService.start(getContext(), result.getResultCode(), data, maxDurationSec, delaySec, mode, mute);
+        ScreenRecordService.start(getContext(), result.getResultCode(), data, maxDurationSec, delaySec, mode, mute,
+                mute && Boolean.TRUE.equals(call.getBoolean("lockVolume", false)));
         // 實際開始與否由 recordStatus 事件通知；這裡只表示授權已交給錄影服務，並回報實際的聲音來源
         JSObject ret = audioResult(call, mode);
         ret.put("muted", mute);

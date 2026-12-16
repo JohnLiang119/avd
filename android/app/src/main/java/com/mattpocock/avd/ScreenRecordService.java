@@ -48,6 +48,7 @@ public class ScreenRecordService extends Service {
     private static final String EXTRA_AUDIO = "audio";
     private static final String EXTRA_AUDIO_MODE = "audioMode";
     private static final String EXTRA_MUTE = "mute";
+    private static final String EXTRA_LOCK = "lockVolume";
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -67,12 +68,13 @@ public class ScreenRecordService extends Service {
     /** 內部音訊（手機播放的聲音，design.md D15）：本次是否要錄、是否錄製時靜音。 */
     private boolean internalAudioRequested;
     private boolean muteWhileRecording;
+    private boolean lockVolume;
     private InternalAudio internalAudio;
     private long videoStartNs;
     private Runnable pendingBegin;
     private Runnable autoStopTask;
 
-    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec, String audioMode, boolean mute) {
+    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec, String audioMode, boolean mute, boolean lockVolume) {
         Intent intent = new Intent(context, ScreenRecordService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
@@ -81,6 +83,7 @@ public class ScreenRecordService extends Service {
         intent.putExtra(EXTRA_DELAY_SEC, ScreenRecordProfile.clampDelaySec(delaySec));
         intent.putExtra(EXTRA_AUDIO_MODE, audioMode);
         intent.putExtra(EXTRA_MUTE, mute);
+        intent.putExtra(EXTRA_LOCK, lockVolume);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -136,6 +139,7 @@ public class ScreenRecordService extends Service {
         withAudio = "mic".equals(audioMode);
         internalAudioRequested = "internal".equals(audioMode) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
         muteWhileRecording = internalAudioRequested && intent.getBooleanExtra(EXTRA_MUTE, false);
+        lockVolume = muteWhileRecording && intent.getBooleanExtra(EXTRA_LOCK, false);
         if (delaySec <= 0) {
             beginRecording(resultCode, data);
             return START_NOT_STICKY;
@@ -251,7 +255,7 @@ public class ScreenRecordService extends Service {
     private void startInternalAudio() {
         if (!internalAudioRequested || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
         try {
-            internalAudio = InternalAudio.start(this, projection, false, muteWhileRecording);
+            internalAudio = InternalAudio.start(this, projection, false, muteWhileRecording, lockVolume);
         } catch (Exception e) {
             Log.e(TAG, "無法擷取內部音訊，這次只錄畫面", e);
             internalAudio = null;
