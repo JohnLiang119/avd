@@ -31,7 +31,7 @@ export interface AndroidScreenRecordOptions {
   /** 錄影失敗（已是給使用者看的文字）；呼叫端決定如何顯示與記錄。 */
   onError?: (message: string) => void;
   /** 目前的時間控制設定：時長上限（分鐘，0＝不限）與開始倒數（秒，0＝立即）。每次開始時才讀取。 */
-  getTimeSettings?: () => { maxMinutes: unknown; delaySec: unknown; audio?: unknown };
+  getTimeSettings?: () => { maxMinutes: unknown; delaySec: unknown; audio?: unknown; mute?: unknown };
 }
 
 export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {}) {
@@ -81,9 +81,9 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
         await ScreenRecordPlugin.stop();
       } else {
         const t = options.getTimeSettings?.();
-        const startOptions = buildStartOptions(t?.maxMinutes, t?.delaySec, t?.audio);
+        const startOptions = buildStartOptions(t?.maxMinutes, t?.delaySec, t?.audio, t?.mute);
         const result = await ScreenRecordPlugin.start(startOptions);
-        const notice = audioFallbackNotice(startOptions.audio, result);
+        const notice = audioFallbackNotice(startOptions.audioMode, result);
         if (notice) showToast({ message: notice, duration: 4000 });
       }
     } catch (e) {
@@ -108,9 +108,9 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     busy.value = true;
     try {
       const t = options.getTimeSettings?.();
-      const webOptions = buildWebRecordOptions(url, t?.maxMinutes, t?.audio);
+      const webOptions = buildWebRecordOptions(url, t?.maxMinutes, t?.audio, t?.mute);
       const result = await ScreenRecordPlugin.recordWeb(webOptions);
-      const notice = audioFallbackNotice(webOptions.audio, result);
+      const notice = audioFallbackNotice(webOptions.audioMode, result);
       if (notice) showToast({ message: notice, duration: 4000 });
     } catch (e) {
       if (!isUserCancelled(e)) options.onError?.((e as any)?.message || String(e));

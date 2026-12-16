@@ -46,6 +46,8 @@ public class ScreenRecordService extends Service {
     private static final String EXTRA_MAX_SEC = "maxDurationSec";
     private static final String EXTRA_DELAY_SEC = "delaySec";
     private static final String EXTRA_AUDIO = "audio";
+    private static final String EXTRA_AUDIO_MODE = "audioMode";
+    private static final String EXTRA_MUTE = "mute";
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -62,17 +64,23 @@ public class ScreenRecordService extends Service {
     private int maxDurationSec;
     /** 本次是否錄麥克風（design.md D8）。 */
     private boolean withAudio;
+    /** 內部音訊（手機播放的聲音，design.md D15）：本次是否要錄、是否錄製時靜音。 */
+    private boolean internalAudioRequested;
+    private boolean muteWhileRecording;
+    private InternalAudio internalAudio;
+    private long videoStartNs;
     private Runnable pendingBegin;
     private Runnable autoStopTask;
 
-    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec, boolean audio) {
+    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec, String audioMode, boolean mute) {
         Intent intent = new Intent(context, ScreenRecordService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
         intent.putExtra(EXTRA_DATA, data);
         intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.clampMaxDurationSec(maxDurationSec));
         intent.putExtra(EXTRA_DELAY_SEC, ScreenRecordProfile.clampDelaySec(delaySec));
-        intent.putExtra(EXTRA_AUDIO, audio);
+        intent.putExtra(EXTRA_AUDIO_MODE, audioMode);
+        intent.putExtra(EXTRA_MUTE, mute);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -124,7 +132,10 @@ public class ScreenRecordService extends Service {
         final Intent data = intent.getParcelableExtra(EXTRA_DATA);
         maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(intent.getIntExtra(EXTRA_MAX_SEC, 0));
         int delaySec = ScreenRecordProfile.clampDelaySec(intent.getIntExtra(EXTRA_DELAY_SEC, 0));
-        withAudio = intent.getBooleanExtra(EXTRA_AUDIO, false);
+        String audioMode = intent.getStringExtra(EXTRA_AUDIO_MODE);
+        withAudio = "mic".equals(audioMode);
+        internalAudioRequested = "internal".equals(audioMode) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+        muteWhileRecording = internalAudioRequested && intent.getBooleanExtra(EXTRA_MUTE, false);
         if (delaySec <= 0) {
             beginRecording(resultCode, data);
             return START_NOT_STICKY;
@@ -210,7 +221,9 @@ public class ScreenRecordService extends Service {
             virtualDisplay = projection.createVirtualDisplay(
                     "AVDScreenRecord", size[0], size[1], getResources().getDisplayMetrics().densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, recorder.getSurface(), null, null);
+            startInternalAudio();
             recorder.start();
+            videoStartNs = android.os.SystemClock.elapsedRealtimeNanos();
             recording = true;
             autoStopped = false;
             if (maxDurationSec > 0) {
@@ -227,10 +240,21 @@ public class ScreenRecordService extends Service {
                 };
                 main.postDelayed(autoStopTask, maxDurationSec * 1000L);
             }
-            ScreenRecordManager.get().onStarted(outputName, maxDurationSec, withAudio);
+            ScreenRecordManager.get().onStarted(outputName, maxDurationSec, withAudio || internalAudio != null);
         } catch (Exception e) {
             Log.e(TAG, "開始錄影失敗", e);
             abort("無法開始錄影：" + e.getMessage());
+        }
+    }
+
+    /** 內部音訊先於影片開始（之後合併時把多出的開頭丟掉對時）；失敗就只錄畫面，不中斷錄影。 */
+    private void startInternalAudio() {
+        if (!internalAudioRequested || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        try {
+            internalAudio = InternalAudio.start(this, projection, false, muteWhileRecording);
+        } catch (Exception e) {
+            Log.e(TAG, "無法擷取內部音訊，這次只錄畫面", e);
+            internalAudio = null;
         }
     }
 
@@ -238,7 +262,7 @@ public class ScreenRecordService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
             // 錄麥克風時前景服務型別必須含 microphone（API 30 起；Android 14 起缺了會被拒用麥克風）
-            if (withAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if ((withAudio || internalAudioRequested) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             }
             startForeground(NOTIFICATION_ID, notification, type);
@@ -286,7 +310,11 @@ public class ScreenRecordService extends Service {
             r.setAudioSamplingRate(ScreenRecordProfile.AUDIO_SAMPLE_RATE);
             r.setAudioChannels(1);
         }
-        output.applyTo(r);
+        if (internalAudioRequested) {
+            output.applyToTemp(r); // 影片先寫暫存檔，結束時與內部音訊合併
+        } else {
+            output.applyTo(r);
+        }
         r.prepare();
         return r;
     }
@@ -304,6 +332,7 @@ public class ScreenRecordService extends Service {
             if (wasRecording && recorder != null) {
                 recorder.stop();
                 valid = true;
+                attachInternalAudio();
             }
         } catch (RuntimeException e) {
             // 錄得太短，沒有任何畫面時 stop() 會丟例外（design.md D5）
@@ -339,7 +368,23 @@ public class ScreenRecordService extends Service {
         stopSelf();
     }
 
+    /** 停止內部音訊擷取，把音訊檔與對時平移交給輸出（結束時合併）。 */
+    private void attachInternalAudio() {
+        if (output == null || !output.usesTemp()) return;
+        java.io.File audio = null;
+        long shiftUs = 0;
+        if (internalAudio != null) {
+            audio = internalAudio.handOff();
+            shiftUs = (internalAudio.startNs - videoStartNs) / 1000L;
+        }
+        output.attachAudio(audio, shiftUs);
+    }
+
     private void releaseAll() {
+        if (internalAudio != null) {
+            internalAudio.release();
+            internalAudio = null;
+        }
         try {
             if (virtualDisplay != null) virtualDisplay.release();
         } catch (Exception e) {

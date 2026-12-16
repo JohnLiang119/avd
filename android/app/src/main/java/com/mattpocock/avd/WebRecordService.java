@@ -1,6 +1,7 @@
 package com.mattpocock.avd;
 
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -65,6 +66,10 @@ public class WebRecordService extends Service {
     private static final String EXTRA_URL = "url";
     private static final String EXTRA_MAX_SEC = "maxDurationSec";
     private static final String EXTRA_AUDIO = "audio";
+    private static final String EXTRA_AUDIO_MODE = "audioMode";
+    private static final String EXTRA_MUTE = "mute";
+    private static final String EXTRA_RESULT_CODE = "resultCode";
+    private static final String EXTRA_DATA = "data";
 
     /** 虛擬螢幕：1920×1080、2x 密度（網頁看到的視窗約 960×540 CSS 像素，會得到手機版版面）。 */
     private static final int WIDTH = 1920;
@@ -146,6 +151,15 @@ public class WebRecordService extends Service {
     private boolean recording;
     private boolean autoStopped;
     private boolean withAudio;
+    /** 內部音訊（design.md D15）：需要一次螢幕擷取授權，只擷取本 App 自己的播放。 */
+    private boolean internalAudioRequested;
+    private boolean muteWhileRecording;
+    private android.media.projection.MediaProjection projection;
+    private android.media.projection.MediaProjection.Callback projectionCallback;
+    private InternalAudio internalAudio;
+    private long videoStartNs;
+    private int projectionResultCode;
+    private Intent projectionData;
     private int maxDurationSec;
     private int playRetries;
     private boolean previewBusy;
@@ -183,12 +197,18 @@ public class WebRecordService extends Service {
         }
     };
 
-    static void start(Context context, String url, int maxDurationSec, boolean audio) {
+    static void start(Context context, String url, int maxDurationSec, String audioMode, boolean mute,
+                      int projectionResultCode, Intent projectionData) {
         Intent intent = new Intent(context, WebRecordService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_URL, url);
         intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.webMaxDurationSec(maxDurationSec));
-        intent.putExtra(EXTRA_AUDIO, audio);
+        intent.putExtra(EXTRA_AUDIO_MODE, audioMode);
+        intent.putExtra(EXTRA_MUTE, mute);
+        if (projectionData != null) {
+            intent.putExtra(EXTRA_RESULT_CODE, projectionResultCode);
+            intent.putExtra(EXTRA_DATA, projectionData);
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -238,7 +258,13 @@ public class WebRecordService extends Service {
         }
         String url = intent.getStringExtra(EXTRA_URL);
         maxDurationSec = ScreenRecordProfile.webMaxDurationSec(intent.getIntExtra(EXTRA_MAX_SEC, 0));
-        withAudio = intent.getBooleanExtra(EXTRA_AUDIO, false);
+        String audioMode = intent.getStringExtra(EXTRA_AUDIO_MODE);
+        withAudio = "mic".equals(audioMode);
+        projectionData = intent.getParcelableExtra(EXTRA_DATA);
+        projectionResultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+        internalAudioRequested = "internal".equals(audioMode) && projectionData != null
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+        muteWhileRecording = internalAudioRequested && intent.getBooleanExtra(EXTRA_MUTE, false);
         if (!ScreenRecordProfile.isHttpUrl(url)) {
             ScreenRecordManager.get().onFailed("網址不正確");
             stopSelf();
@@ -281,6 +307,7 @@ public class WebRecordService extends Service {
 
     private void setup(String url) throws Exception {
         output = RecordOutput.create(this);
+        if (internalAudioRequested) acquireProjection();
         recorder = createRecorder();
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         // PRESENTATION：可放 Presentation 視窗；OWN_CONTENT_ONLY：只顯示自己的內容，不鏡射真實螢幕
@@ -291,6 +318,44 @@ public class WebRecordService extends Service {
         if (virtualDisplay == null) throw new IllegalStateException("無法建立虛擬螢幕");
         presentation = new WebPresentation(this, virtualDisplay.getDisplay(), url);
         presentation.show();
+    }
+
+    /** 內部音訊：取得投影（只用來擷取播放聲音，不建立螢幕鏡像），先註冊 Callback（Android 14 規定）。 */
+    private void acquireProjection() throws Exception {
+        android.media.projection.MediaProjectionManager mpm = (android.media.projection.MediaProjectionManager)
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null) throw new IllegalStateException("這支手機不支援內部音訊擷取");
+        projection = mpm.getMediaProjection(projectionResultCode, projectionData);
+        if (projection == null) throw new IllegalStateException("無法取得音訊擷取授權");
+        projectionCallback = new android.media.projection.MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                // 使用者從狀態列停止分享：保存已錄內容
+                if (recording) finishRecording();
+            }
+        };
+        projection.registerCallback(projectionCallback, main);
+    }
+
+    private void startInternalAudio() {
+        if (!internalAudioRequested || projection == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        try {
+            internalAudio = InternalAudio.start(this, projection, true, muteWhileRecording);
+        } catch (Exception e) {
+            Log.e(TAG, "無法擷取內部音訊，這次只錄畫面", e);
+            internalAudio = null;
+        }
+    }
+
+    private void attachInternalAudio() {
+        if (output == null || !output.usesTemp()) return;
+        java.io.File audio = null;
+        long shiftUs = 0;
+        if (internalAudio != null) {
+            audio = internalAudio.handOff();
+            shiftUs = (internalAudio.startNs - videoStartNs) / 1000L;
+        }
+        output.attachAudio(audio, shiftUs);
     }
 
     private MediaRecorder createRecorder() throws Exception {
@@ -309,7 +374,11 @@ public class WebRecordService extends Service {
             r.setAudioSamplingRate(ScreenRecordProfile.AUDIO_SAMPLE_RATE);
             r.setAudioChannels(1);
         }
-        output.applyTo(r);
+        if (internalAudioRequested) {
+            output.applyToTemp(r); // 影片先寫暫存檔，結束時與內部音訊合併
+        } else {
+            output.applyTo(r);
+        }
         r.prepare();
         return r;
     }
@@ -430,8 +499,10 @@ public class WebRecordService extends Service {
     /** 找到影片：先開始錄影，再要求播放（開頭才不會漏）。 */
     private void beginRecording() {
         main.removeCallbacks(findTimeout);
+        startInternalAudio();
         try {
             recorder.start();
+            videoStartNs = android.os.SystemClock.elapsedRealtimeNanos();
         } catch (Exception e) {
             Log.e(TAG, "MediaRecorder.start 失敗", e);
             fail("無法開始錄影：" + e.getMessage());
@@ -439,7 +510,7 @@ public class WebRecordService extends Service {
         }
         recording = true;
         phase = Phase.STARTING;
-        ScreenRecordManager.get().onStarted(output.name, maxDurationSec, withAudio);
+        ScreenRecordManager.get().onStarted(output.name, maxDurationSec, withAudio || internalAudio != null);
         ScreenRecordManager.get().onStage("找到影片，已開始錄影，等待播放…（沒開始請點預覽畫面上的播放鍵）");
         updateNotification(buildNotification("錄影中，可以繼續使用手機"));
         main.postDelayed(autoStopTask, maxDurationSec * 1000L);
@@ -469,6 +540,7 @@ public class WebRecordService extends Service {
         try {
             recorder.stop();
             valid = true;
+            attachInternalAudio();
         } catch (RuntimeException e) {
             // 錄得太短，沒有任何畫面時 stop() 會丟例外
             Log.w(TAG, "MediaRecorder.stop 失敗（可能錄得太短）", e);
@@ -571,6 +643,20 @@ public class WebRecordService extends Service {
     }
 
     private void releaseAll() {
+        if (internalAudio != null) {
+            internalAudio.release();
+            internalAudio = null;
+        }
+        try {
+            if (projection != null) {
+                if (projectionCallback != null) projection.unregisterCallback(projectionCallback);
+                projection.stop();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "釋放 MediaProjection 失敗", e);
+        }
+        projection = null;
+        projectionCallback = null;
         previewBusy = false;
         main.removeCallbacks(previewTask);
         main.removeCallbacks(autoStopTask);
@@ -626,9 +712,11 @@ public class WebRecordService extends Service {
     private void goForeground(Notification notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
-            if (withAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if ((withAudio || internalAudioRequested) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             }
+            // 取得 MediaProjection 前，前景服務型別必須含 mediaProjection（Android 14 規定）
+            if (internalAudioRequested) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
             startForeground(NOTIFICATION_ID, notification, type);
         } else {
             startForeground(NOTIFICATION_ID, notification);

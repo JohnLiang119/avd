@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
+        android:allowAudioPlaybackCapture="true"
         android:allowBackup="true"
         android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
@@ -80,7 +81,7 @@
         -->
         <service
             android:name=".WebRecordService"
-            android:foregroundServiceType="mediaPlayback|microphone"
+            android:foregroundServiceType="mediaPlayback|microphone|mediaProjection"
             android:exported="false" />
 
         <!--
