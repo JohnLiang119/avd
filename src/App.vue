@@ -1143,7 +1143,7 @@
                 </select>
               </template>
             </van-cell>
-            <van-cell title="錄製時手機靜音" label="只對內部音訊有效：錄的時候手機不出聲，存下來的檔案仍有聲音。結束後自動還原媒體音量" center>
+            <van-cell title="錄製時手機靜音" label="只對內部音訊有效：錄的時候媒體音量鎖在 0（調大也會被壓回去），存下來的檔案仍有聲音；其他 App 的媒體聲音此時也會靜音。結束後自動還原音量" center>
               <template #right-icon>
                 <van-switch v-model="recordMute" size="18px" :disabled="recordAudioMode !== 'internal'" aria-label="錄製時手機靜音" />
               </template>
@@ -1486,7 +1486,21 @@
     <van-popup v-model:show="showRecordings" position="bottom" round closeable :style="{ maxHeight: '85vh' }">
       <div style="padding: 20px 16px 24px;">
         <div style="font-size: 16px; font-weight: bold; color: #0f172a; margin-bottom: 4px;">已錄影片</div>
-        <div style="font-size: 12px; color: #64748b; margin-bottom: 12px;">存放在 Movies/AVD。點一下用手機的播放器開啟。</div>
+        <div style="font-size: 12px; color: #64748b; margin-bottom: 8px;">存放在 Movies/AVD。點一下用手機的播放器開啟。</div>
+        <div v-if="androidRec.recordings.value.length" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+          <van-button size="mini" plain round @click="androidRec.toggleSelecting()">{{ androidRec.selecting.value ? '完成' : '選取' }}</van-button>
+          <template v-if="androidRec.selecting.value">
+            <van-button size="mini" plain round @click="androidRec.toggleSelectAll()">{{ androidRec.allSelected.value ? '取消全選' : '全選' }}</van-button>
+            <span style="flex: 1;"></span>
+            <van-button
+              size="mini"
+              round
+              :disabled="!androidRec.selectedIds.value.length"
+              :style="`border-color: ${UI_COLOR.danger}; color: ${UI_COLOR.danger}; background: #fff;`"
+              @click="androidRec.deleteSelected()"
+            >刪除所選 ({{ androidRec.selectedIds.value.length }})</van-button>
+          </template>
+        </div>
         <div v-if="androidRec.recordingsLoading.value && !androidRec.recordings.value.length" style="padding: 24px 0; text-align: center; color: #94a3b8; font-size: 13px;">讀取中…</div>
         <div v-else-if="!androidRec.recordings.value.length" style="padding: 24px 0; text-align: center; color: #94a3b8; font-size: 13px;">還沒有錄好的影片</div>
         <div v-else style="max-height: 60vh; overflow-y: auto;">
@@ -1495,11 +1509,23 @@
             :key="item.id"
             :style="`display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid ${UI_COLOR.line};`"
           >
-            <div style="flex: 1; min-width: 0; cursor: pointer;" @click="androidRec.playRecording(item)">
+            <input
+              v-if="androidRec.selecting.value"
+              type="checkbox"
+              :checked="androidRec.selectedIds.value.includes(item.id)"
+              :aria-label="`選取 ${item.name}`"
+              style="width: 20px; height: 20px; flex-shrink: 0;"
+              @change="androidRec.toggleSelected(item.id)"
+            />
+            <div
+              style="flex: 1; min-width: 0; cursor: pointer;"
+              @click="androidRec.selecting.value ? androidRec.toggleSelected(item.id) : androidRec.playRecording(item)"
+            >
               <div style="font-size: 14px; color: #0f172a; word-break: break-all;">{{ ACTION_GLYPH.play }} {{ item.name }}</div>
               <div style="font-size: 12px; color: #64748b; margin-top: 2px;">{{ describeRecordingItem(item) }}</div>
             </div>
             <van-button
+              v-if="!androidRec.selecting.value"
               size="mini"
               :title="`刪除 ${item.name}`"
               :aria-label="`刪除 ${item.name}`"

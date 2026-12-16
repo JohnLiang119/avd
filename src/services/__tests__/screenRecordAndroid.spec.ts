@@ -18,6 +18,7 @@ import {
   buildWebRecordOptions,
   isUserCancelled,
   normalizeAudioMode,
+  describeBatchDelete,
   effectiveMute,
   type RecordStatus,
 } from '../screenRecordAndroid';
@@ -278,5 +279,13 @@ describe('聲音來源與錄製時靜音', () => {
     expect(audioFallbackNotice('internal', { audio: false })).toContain('內部音訊');
     expect(audioFallbackNotice('mic', { audio: false })).toContain('麥克風');
     expect(audioFallbackNotice('off', { audio: false })).toBeNull();
+  });
+});
+
+describe('describeBatchDelete', () => {
+  it('全部成功、部分失敗、全部失敗', () => {
+    expect(describeBatchDelete(3, 0)).toBe('已刪除 3 個影片');
+    expect(describeBatchDelete(2, 1)).toContain('另有 1 個無法刪除');
+    expect(describeBatchDelete(0, 2)).toContain('2 個影片無法刪除');
   });
 });

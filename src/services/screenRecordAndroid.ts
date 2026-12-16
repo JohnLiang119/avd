@@ -256,3 +256,10 @@ export function describeRecordingItem(item: RecordingItem): string {
   }
   return parts.join('  ·  ');
 }
+
+/** 批次刪除的結果提示：全部成功、部分失敗（附原因）或全部失敗。 */
+export function describeBatchDelete(ok: number, failed: number): string {
+  if (failed <= 0) return `已刪除 ${ok} 個影片`;
+  if (ok <= 0) return `${failed} 個影片無法刪除，請到相簿或檔案管理員刪除`;
+  return `已刪除 ${ok} 個，另有 ${failed} 個無法刪除，請到相簿或檔案管理員刪除`;
+}

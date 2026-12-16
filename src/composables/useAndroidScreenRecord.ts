@@ -20,6 +20,7 @@ import {
   sanitizePreviewImage,
   previewTapPosition,
   normalizeRecordings,
+  describeBatchDelete,
   type RecordingItem,
   buildWebRecordOptions,
   describeSavedRecording,
@@ -173,6 +174,55 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     await loadRecordings();
   };
 
+  // 批次刪除：進入選取模式後勾選多部影片，一次刪除
+  const selecting = ref(false);
+  const selectedIds = ref<string[]>([]);
+
+  const toggleSelecting = () => {
+    selecting.value = !selecting.value;
+    selectedIds.value = [];
+  };
+  const toggleSelected = (id: string) => {
+    selectedIds.value = selectedIds.value.includes(id)
+      ? selectedIds.value.filter((x) => x !== id)
+      : [...selectedIds.value, id];
+  };
+  const allSelected = computed(
+    () => recordings.value.length > 0 && selectedIds.value.length === recordings.value.length,
+  );
+  const toggleSelectAll = () => {
+    selectedIds.value = allSelected.value ? [] : recordings.value.map((r) => r.id);
+  };
+
+  const deleteSelected = async () => {
+    const ids = selectedIds.value.filter((id) => recordings.value.some((r) => r.id === id));
+    if (!ids.length) return;
+    try {
+      await showConfirmDialog({
+        title: '刪除所選錄影',
+        message: `要刪除選取的 ${ids.length} 個影片嗎？檔案會從手機移除，無法復原。`,
+        confirmButtonText: '刪除',
+        cancelButtonText: '取消',
+      });
+    } catch {
+      return; // 取消
+    }
+    let ok = 0;
+    let failed = 0;
+    for (const id of ids) {
+      try {
+        await ScreenRecordPlugin.deleteRecording({ id });
+        ok++;
+      } catch {
+        failed++;
+      }
+    }
+    showToast({ message: describeBatchDelete(ok, failed), duration: 4000 });
+    selectedIds.value = [];
+    if (!recordings.value.length || ok === ids.length) selecting.value = false;
+    await loadRecordings();
+  };
+
   const syncPreviewEnabled = () => {
     void ScreenRecordPlugin.setPreview({ enabled: document.visibilityState !== 'hidden' }).catch(() => {});
   };
@@ -204,5 +254,6 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
   });
 
   return { supported, recording, active, buttonLabel, busy, toggle, recordWeb, previewVisible, previewStage, previewImage, tapPreview,
-    recordings, recordingsLoading, loadRecordings, playRecording, deleteRecording };
+    recordings, recordingsLoading, loadRecordings, playRecording, deleteRecording,
+    selecting, selectedIds, allSelected, toggleSelecting, toggleSelected, toggleSelectAll, deleteSelected };
 }
