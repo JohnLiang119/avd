@@ -43,7 +43,7 @@
 
 - [x] 2f.1 原生端：`ScreenRecordManager` 階段文字／預覽事件／預覽開關、`WebRecordService` 每秒 PixelCopy 縮圖（退回 WebView.draw）、`ScreenRecordPlugin.setPreview` 與 `recordPreview` 事件。
 - [x] 2f.2 前端：預覽區與階段文字（`isPreviewVisible`、`describePreviewStage`、`sanitizePreviewImage`）、可見性開關與 vitest。
-- [ ] 2f.3 驗證、進版（v1.0.157）、雲端編譯、合併；實機確認預覽畫面是否含影片（待使用者回報）。
+- [x] 2f.3 驗證、進版（v1.0.157）、雲端編譯、合併；實機確認預覽畫面是否含影片（待使用者回報）。
 
 ## 3. 驗證與發布
 
