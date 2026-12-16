@@ -25,7 +25,7 @@
 
 - [x] 2c.1 原生端：`RECORD_AUDIO`／`FOREGROUND_SERVICE_MICROPHONE`、服務型別 `mediaProjection|microphone`、MediaRecorder 音訊來源與 AAC、權限請求與 `audio` 回報、通知註記。
 - [x] 2c.2 前端：「錄製聲音」開關、`buildStartOptions` 帶 `audio`、被拒提示 `audioFallbackNotice` 與 vitest。
-- [ ] 2c.3 驗證、進版（v1.0.153）、雲端編譯、合併。
+- [x] 2c.3 驗證、進版（v1.0.153）、雲端編譯、合併。
 
 ## 3. 驗證與發布
 
