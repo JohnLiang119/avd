@@ -45,12 +45,12 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
     @Override
     public void load() {
         super.load();
-        ScreenRecordManager.get().setListener(this);
+        ScreenRecordManager.get().addListener(this);
     }
 
     @Override
     protected void handleOnDestroy() {
-        ScreenRecordManager.get().clearListener(this);
+        ScreenRecordManager.get().removeListener(this);
         super.handleOnDestroy();
     }
 
@@ -70,6 +70,19 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         } catch (Exception e) {
             call.reject("無法取得錄影狀態: " + e.getMessage());
         }
+    }
+
+    /**
+     * 錄網頁影片（design.md D9）：開啟全螢幕網頁、自動錄影並播放，播完自動停止存檔。
+     * 參數：url（必填，http／https）、maxDurationSec、audio。權限流程與 start 相同。
+     */
+    @PluginMethod
+    public void recordWeb(PluginCall call) {
+        if (!ScreenRecordProfile.isHttpUrl(call.getString("url"))) {
+            call.reject("網址必須以 http:// 或 https:// 開頭", "INVALID_URL");
+            return;
+        }
+        start(call);
     }
 
     @PluginMethod
@@ -112,7 +125,29 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         requestCapture(call);
     }
 
+    private void launchWebRecorder(PluginCall call) {
+        try {
+            boolean audio = Boolean.TRUE.equals(call.getBoolean("audio", false)) && microphoneGranted();
+            Intent intent = new Intent(getContext(), WebRecordActivity.class);
+            intent.putExtra(WebRecordActivity.EXTRA_URL, call.getString("url").trim());
+            intent.putExtra(WebRecordActivity.EXTRA_MAX_SEC,
+                    ScreenRecordProfile.webMaxDurationSec(call.getInt("maxDurationSec", 0)));
+            intent.putExtra(WebRecordActivity.EXTRA_AUDIO, audio);
+            getActivity().startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("audio", audio);
+            call.resolve(ret);
+        } catch (Exception e) {
+            Log.e(TAG, "無法開啟網頁錄影", e);
+            call.reject("無法開啟網頁錄影: " + e.getMessage());
+        }
+    }
+
     private void requestCapture(PluginCall call) {
+        if (call.getString("url") != null) {
+            launchWebRecorder(call);
+            return;
+        }
         try {
             MediaProjectionManager mpm = (MediaProjectionManager) getContext()
                     .getSystemService(Context.MEDIA_PROJECTION_SERVICE);

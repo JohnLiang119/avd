@@ -27,6 +27,22 @@ final class ScreenRecordProfile {
 
     private ScreenRecordProfile() {}
 
+    /** 錄網頁影片的安全上限：使用者沒設時長上限時最多錄 4 小時，免得影片偵測失誤而錄不完。 */
+    static final int WEB_DEFAULT_MAX_SEC = 4 * 3600;
+
+    /** 只接受 http／https 網址（錄網頁影片的入口檢查；原生端與前端各檢查一次）。 */
+    static boolean isHttpUrl(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        return t.matches("(?i)^https?://[^\\s]+$");
+    }
+
+    /** 錄網頁影片使用的時長上限：使用者有設就用，否則用 4 小時的安全上限。 */
+    static int webMaxDurationSec(int userMaxSec) {
+        int clamped = clampMaxDurationSec(userMaxSec);
+        return clamped > 0 ? clamped : WEB_DEFAULT_MAX_SEC;
+    }
+
     /** 時長上限（秒）：負數與 0 視為不限（0），過大夾在 12 小時。 */
     static int clampMaxDurationSec(int seconds) {
         if (seconds <= 0) return 0;

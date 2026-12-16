@@ -7,6 +7,8 @@ import {
   sanitizeDelaySeconds,
   buildStartOptions,
   audioFallbackNotice,
+  extractWebUrl,
+  buildWebRecordOptions,
   isUserCancelled,
   type RecordStatus,
 } from '../screenRecordAndroid';
@@ -130,5 +132,37 @@ describe('錄聲音選項', () => {
   it('原生端沒回報 audio 欄位（舊版）時不誤報', () => {
     expect(audioFallbackNotice(true, undefined)).toBeNull();
     expect(audioFallbackNotice(true, {})).toBeNull();
+  });
+});
+
+describe('extractWebUrl', () => {
+  it('取出純網址，保留參數與 = 號', () => {
+    expect(extractWebUrl('https://m.youku.com/video/id_XNDAzNDc0Nzc3Mg==?source=https%3A%2F%2Ftargurl.clewm.net%2F&firsttime=5'))
+      .toBe('https://m.youku.com/video/id_XNDAzNDc0Nzc3Mg==?source=https%3A%2F%2Ftargurl.clewm.net%2F&firsttime=5');
+  });
+  it('從「標題＋網址」的分享文字中取出網址', () => {
+    expect(extractWebUrl('【某影片】請看 https://example.com/v/1.html 很好看')).toBe('https://example.com/v/1.html');
+  });
+  it('網址後黏著的全形標點與括號不算網址', () => {
+    expect(extractWebUrl('看這個：https://example.com/a。')).toBe('https://example.com/a');
+    expect(extractWebUrl('（https://example.com/a）')).toBe('https://example.com/a');
+  });
+  it('只認 http／https；沒有網址、空字串回 null', () => {
+    expect(extractWebUrl('javascript:alert(1)')).toBeNull();
+    expect(extractWebUrl('file:///sdcard/a.html')).toBeNull();
+    expect(extractWebUrl('www.example.com')).toBeNull();
+    expect(extractWebUrl('')).toBeNull();
+    expect(extractWebUrl(undefined as unknown as string)).toBeNull();
+  });
+  it('大小寫不敏感的 scheme', () => {
+    expect(extractWebUrl('HTTPS://Example.com/x')).toBe('HTTPS://Example.com/x');
+  });
+});
+
+describe('buildWebRecordOptions', () => {
+  it('帶出網址、分鐘轉秒、audio 只有 true 才算', () => {
+    expect(buildWebRecordOptions('https://a.com/v', 10, true)).toEqual({ url: 'https://a.com/v', maxDurationSec: 600, audio: true });
+    expect(buildWebRecordOptions('https://a.com/v', 0)).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false });
+    expect(buildWebRecordOptions('https://a.com/v', '', 'yes')).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false });
   });
 });

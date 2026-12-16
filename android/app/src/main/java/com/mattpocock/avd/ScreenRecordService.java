@@ -55,6 +55,8 @@ public class ScreenRecordService extends Service {
     private static final String EXTRA_MAX_SEC = "maxDurationSec";
     private static final String EXTRA_DELAY_SEC = "delaySec";
     private static final String EXTRA_AUDIO = "audio";
+    private static final String EXTRA_WIDTH = "width";
+    private static final String EXTRA_HEIGHT = "height";
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -73,10 +75,18 @@ public class ScreenRecordService extends Service {
     private int maxDurationSec;
     /** 本次是否錄麥克風（design.md D8）。 */
     private boolean withAudio;
+    /** 由呼叫端指定的螢幕尺寸（橫向網頁錄影用）；0 表示由服務自己查。 */
+    private int forcedWidth;
+    private int forcedHeight;
     private Runnable pendingBegin;
     private Runnable autoStopTask;
 
     static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec, boolean audio) {
+        start(context, resultCode, data, maxDurationSec, delaySec, audio, 0, 0);
+    }
+
+    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec,
+                      boolean audio, int width, int height) {
         Intent intent = new Intent(context, ScreenRecordService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
@@ -84,6 +94,8 @@ public class ScreenRecordService extends Service {
         intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.clampMaxDurationSec(maxDurationSec));
         intent.putExtra(EXTRA_DELAY_SEC, ScreenRecordProfile.clampDelaySec(delaySec));
         intent.putExtra(EXTRA_AUDIO, audio);
+        intent.putExtra(EXTRA_WIDTH, width);
+        intent.putExtra(EXTRA_HEIGHT, height);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -136,6 +148,8 @@ public class ScreenRecordService extends Service {
         maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(intent.getIntExtra(EXTRA_MAX_SEC, 0));
         int delaySec = ScreenRecordProfile.clampDelaySec(intent.getIntExtra(EXTRA_DELAY_SEC, 0));
         withAudio = intent.getBooleanExtra(EXTRA_AUDIO, false);
+        forcedWidth = intent.getIntExtra(EXTRA_WIDTH, 0);
+        forcedHeight = intent.getIntExtra(EXTRA_HEIGHT, 0);
         if (delaySec <= 0) {
             beginRecording(resultCode, data);
             return START_NOT_STICKY;
@@ -214,7 +228,8 @@ public class ScreenRecordService extends Service {
             };
             projection.registerCallback(projectionCallback, main);
 
-            int[] screen = screenSize();
+            int[] screen = forcedWidth > 0 && forcedHeight > 0
+                    ? new int[]{forcedWidth, forcedHeight} : screenSize(this);
             int[] size = ScreenRecordProfile.outputSize(screen[0], screen[1]);
             prepareOutput();
             recorder = createRecorder(size[0], size[1]);
@@ -258,8 +273,9 @@ public class ScreenRecordService extends Service {
         }
     }
 
-    private int[] screenSize() {
-        WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+    /** 螢幕目前的實際像素尺寸（含系統列）；服務與網頁錄影頁面共用。 */
+    static int[] screenSize(Context context) {
+        WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
         if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Rect b = wm.getMaximumWindowMetrics().getBounds();
             return new int[]{b.width(), b.height()};
@@ -268,7 +284,7 @@ public class ScreenRecordService extends Service {
         if (wm != null) {
             wm.getDefaultDisplay().getRealMetrics(dm);
         } else {
-            dm = getResources().getDisplayMetrics();
+            dm = context.getResources().getDisplayMetrics();
         }
         return new int[]{dm.widthPixels, dm.heightPixels};
     }

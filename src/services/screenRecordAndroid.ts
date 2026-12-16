@@ -81,6 +81,30 @@ export function buildStartOptions(
 }
 
 /**
+ * 從使用者貼上的文字取出第一個 http／https 網址。
+ *
+ * 從 App 或網頁「分享」出來的常是「標題 + 網址」混在一起，所以不要求整段就是網址；
+ * 結尾常黏著的全形標點與括號不算網址的一部分。找不到回傳 null。
+ */
+export function extractWebUrl(text: string): string | null {
+  const m = /https?:\/\/[^\s<>"'「」『』（）()，。、；;]+/i.exec(text ?? '');
+  return m ? m[0] : null;
+}
+
+/** 傳給原生 `recordWeb` 的參數：網址加上時長上限（秒，0＝用原生端的 4 小時安全上限）與是否錄麥克風。 */
+export function buildWebRecordOptions(
+  url: string,
+  maxMinutes: unknown,
+  audio: unknown = false,
+): { url: string; maxDurationSec: number; audio: boolean } {
+  return {
+    url,
+    maxDurationSec: sanitizeMaxMinutes(maxMinutes) * 60,
+    audio: audio === true,
+  };
+}
+
+/**
  * 要求錄聲音、但原生端回報這次不錄（麥克風權限被拒）時的提示；其餘情況不提示。
  * 回傳 null 表示不必顯示任何訊息。
  */

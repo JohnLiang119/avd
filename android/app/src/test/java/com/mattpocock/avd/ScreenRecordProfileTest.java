@@ -2,6 +2,7 @@ package com.mattpocock.avd;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -83,5 +84,25 @@ public class ScreenRecordProfileTest {
         assertEquals(0, ScreenRecordProfile.clampDelaySec(-1));
         assertEquals(5, ScreenRecordProfile.clampDelaySec(5));
         assertEquals(30, ScreenRecordProfile.clampDelaySec(31));
+    }
+
+    @Test
+    public void onlyHttpAndHttpsUrlsAreAccepted() {
+        assertTrue(ScreenRecordProfile.isHttpUrl("https://m.youku.com/video/id_XNDAzNDc0Nzc3Mg==?x=1&y=2"));
+        assertTrue(ScreenRecordProfile.isHttpUrl("  HTTP://example.com/a.html  "));
+        assertFalse(ScreenRecordProfile.isHttpUrl("javascript:alert(1)"));
+        assertFalse(ScreenRecordProfile.isHttpUrl("file:///sdcard/a.html"));
+        assertFalse(ScreenRecordProfile.isHttpUrl("content://x"));
+        assertFalse(ScreenRecordProfile.isHttpUrl("https://a.com/ b"));
+        assertFalse(ScreenRecordProfile.isHttpUrl(""));
+        assertFalse(ScreenRecordProfile.isHttpUrl(null));
+    }
+
+    @Test
+    public void webRecordingUsesUserLimitOrFourHourSafetyCap() {
+        assertEquals(600, ScreenRecordProfile.webMaxDurationSec(600));
+        assertEquals(4 * 3600, ScreenRecordProfile.webMaxDurationSec(0));
+        assertEquals(4 * 3600, ScreenRecordProfile.webMaxDurationSec(-1));
+        assertEquals(12 * 3600, ScreenRecordProfile.webMaxDurationSec(99 * 3600));
     }
 }

@@ -103,6 +103,19 @@
             </van-button>
           </template>
           <!-- native-type="submit" 是功能屬性，視覺收斂 MUST NOT 連它一起拿掉 -->
+          <!--
+            Android：錄製網頁影片（OpenSpec android-screen-record D9）。用網址欄裡的網址，
+            App 開啟網頁、開始錄影、自動播放，播完自動停止並存成 MP4。與送出（下載）是兩個動作。
+          -->
+          <van-button
+            v-if="androidRec.supported"
+            size="mini"
+            :disabled="androidRec.busy.value"
+            title="錄製網頁影片：開啟網址、自動錄影並播放，播完自動存成 MP4"
+            aria-label="錄製網頁影片"
+            :style="GLYPH_BUTTON_STYLE"
+            @click="androidRec.recordWeb(url)"
+          >{{ ACTION_GLYPH.record }}</van-button>
           <van-button size="mini" native-type="submit" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.submit }}</van-button>
         </div>
       </van-form>
