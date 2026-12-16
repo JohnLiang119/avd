@@ -56,3 +56,9 @@
 - [x] 2g.1 腳本：`started` 旗標、放寬比對、`tapAt` 事件；原生端 `dispatchTap`／`tapPreview`、播放逾時 120 秒。
 - [x] 2g.2 前端：`previewTapPosition`、預覽圖點擊轉送、提示文字與 vitest。
 - [ ] 2g.3 驗證、進版（v1.0.158）、雲端編譯、合併；實機確認點預覽圖能點到按鈕（待使用者回報）。
+
+## 2h. 已錄影片清單
+
+- [x] 2h.1 原生端：`RecordingLibrary`（清單、播放、刪除）與外掛方法 `listRecordings`／`playRecording`／`deleteRecording`。
+- [x] 2h.2 前端：「錄影檔」鈕與清單彈窗、`normalizeRecordings`／`formatFileSize`／`describeRecordingItem` 與 vitest。
+- [ ] 2h.3 驗證、進版（v1.0.159）、雲端編譯、合併；實機確認清單、播放、刪除（待使用者回報）。

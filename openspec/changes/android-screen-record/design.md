@@ -66,3 +66,10 @@ VirtualDisplay 只能有一個 Surface（已給 MediaRecorder），所以不另�
 自動點擊改成奇數次由原生端對 WebView 派送真實觸控（`tapAt` 事件帶相對座標），偶數次才用 JS click，避免單一方式被播放器忽略。
 自動點不到時，使用者可直接點預覽圖：前端把點擊換成 0..1 相對座標（預覽與虛擬螢幕同為 16:9），經 `tapPreview` 由
 `WebRecordService` 對 WebView 派送 DOWN／UP 觸控事件。等待播放的逾時由 30 秒放寬為 120 秒，留給人工點擊的時間。
+
+### D13 已錄影片清單：查 MediaStore，播放交給系統播放器
+網址列旁的「錄影檔」鈕開啟清單，列出 Movies/AVD 裡 AVD 錄的檔（名稱 `AVD…`，新到舊），每列顯示長度、大小、時間。
+API 29+ 以 MediaStore 查詢（本 App 自己建立的項目不需儲存權限）；API 24–28 讀 App 專屬外部 Movies 目錄，播放走 FileProvider。
+播放用 `ACTION_VIEW` 交給手機的影片播放器（WebView 讀不了 content://，自己做播放器不划算）。
+播放與刪除只接受**清單裡出現過的 id**，避免成為任意檔案的讀取／刪除入口。刪除前先確認；重裝 App 後舊檔不再屬於本 App，
+系統會拒絕刪除，此時提示使用者到相簿或檔案管理員刪除。新錄好的影片在清單開著時自動出現。

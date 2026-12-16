@@ -171,3 +171,15 @@ MUST 只接受 http／https 網址，其他協定（javascript:、file:、conten
 #### Scenario: 等待播放期間有足夠時間
 - **WHEN** 錄影已開始但影片尚未播放
 - **THEN** 系統等待最長 120 秒才判定逾時
+
+### Requirement: 已錄影片清單
+App MUST 提供清單列出 Movies/AVD 中由 AVD 錄製的影片（新到舊，含長度、大小、時間）。使用者點選一部 MUST 以手機的影片播放器播放；
+使用者 MUST 能刪除單一影片，刪除前 MUST 確認。播放與刪除 MUST 只作用於清單內的錄影檔。
+
+#### Scenario: 播放
+- **WHEN** 使用者在清單點一部影片
+- **THEN** 以系統影片播放器開啟該檔
+
+#### Scenario: 刪除
+- **WHEN** 使用者按刪除並確認
+- **THEN** 檔案從手機移除，清單更新；若系統拒絕刪除則提示到相簿或檔案管理員刪除

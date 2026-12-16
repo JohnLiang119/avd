@@ -178,3 +178,55 @@ export function previewTapPosition(
   const clamp = (n: number) => Math.min(1, Math.max(0, n));
   return { x: clamp((clientX - rect.left) / rect.width), y: clamp((clientY - rect.top) / rect.height) };
 }
+
+/** 已錄好的影片（原生端 `listRecordings` 回傳的項目）。 */
+export interface RecordingItem {
+  /** 播放與刪除用的識別（content:// 或 FileProvider URI） */
+  id: string;
+  name: string;
+  size: number;
+  /** 建立時間，epoch 毫秒 */
+  addedAt: number;
+  /** 影片長度（毫秒）；未知為 0 */
+  durationMs: number;
+}
+
+/** 只留下形狀正確的項目，並依建立時間新到舊排序。 */
+export function normalizeRecordings(raw: unknown): RecordingItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: RecordingItem[] = [];
+  for (const r of raw) {
+    if (!r || typeof r !== 'object') continue;
+    const o = r as Record<string, unknown>;
+    if (typeof o.id !== 'string' || !o.id || typeof o.name !== 'string' || !o.name) continue;
+    items.push({
+      id: o.id,
+      name: o.name,
+      size: Number(o.size) > 0 ? Number(o.size) : 0,
+      addedAt: Number(o.addedAt) > 0 ? Number(o.addedAt) : 0,
+      durationMs: Number(o.durationMs) > 0 ? Number(o.durationMs) : 0,
+    });
+  }
+  return items.sort((a, b) => b.addedAt - a.addedAt);
+}
+
+/** 檔案大小：小於 1 MB 顯示 KB，其餘 MB／GB 一位小數。 */
+export function formatFileSize(bytes: number): string {
+  if (!(bytes > 0)) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+/** 清單每列的說明：長度（已知時）、大小、建立時間。 */
+export function describeRecordingItem(item: RecordingItem): string {
+  const parts: string[] = [];
+  if (item.durationMs > 0) parts.push(formatElapsed(item.durationMs / 1000));
+  parts.push(formatFileSize(item.size));
+  if (item.addedAt > 0) {
+    const d = new Date(item.addedAt);
+    const p = (n: number) => String(n).padStart(2, '0');
+    parts.push(`${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`);
+  }
+  return parts.join('  ·  ');
+}

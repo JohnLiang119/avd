@@ -4,7 +4,7 @@
  */
 
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { showToast } from 'vant';
+import { showToast, showConfirmDialog } from 'vant';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 
 import { isTauri } from '../services/DownloadService';
@@ -19,6 +19,8 @@ import {
   describePreviewStage,
   sanitizePreviewImage,
   previewTapPosition,
+  normalizeRecordings,
+  type RecordingItem,
   buildWebRecordOptions,
   describeSavedRecording,
   isUserCancelled,
@@ -64,7 +66,10 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     status.value = next;
     if (!isPreviewVisible(next)) previewImage.value = '';
     syncTicker();
-    if (next.saved) showToast({ message: describeSavedRecording(next), duration: 4000 });
+    if (next.saved) {
+      showToast({ message: describeSavedRecording(next), duration: 4000 });
+      void loadRecordings(); // 清單開著時，新錄好的立刻出現
+    }
     else if (next.error) options.onError?.(next.message || '錄影失敗');
   };
 
@@ -123,6 +128,51 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     void ScreenRecordPlugin.tapPreview(pos).catch(() => {});
   };
 
+  // ---- 已錄影片清單（design.md D13）----
+  const recordings = ref<RecordingItem[]>([]);
+  const recordingsLoading = ref(false);
+
+  const loadRecordings = async () => {
+    if (!supported) return;
+    recordingsLoading.value = true;
+    try {
+      const r = await ScreenRecordPlugin.listRecordings();
+      recordings.value = normalizeRecordings(r?.items);
+    } catch (e) {
+      options.onError?.((e as any)?.message || String(e));
+    } finally {
+      recordingsLoading.value = false;
+    }
+  };
+
+  const playRecording = async (item: RecordingItem) => {
+    try {
+      await ScreenRecordPlugin.playRecording({ id: item.id });
+    } catch (e) {
+      showToast((e as any)?.message || '無法播放');
+    }
+  };
+
+  const deleteRecording = async (item: RecordingItem) => {
+    try {
+      await showConfirmDialog({
+        title: '刪除錄影',
+        message: `要刪除「${item.name}」嗎？檔案會從手機移除，無法復原。`,
+        confirmButtonText: '刪除',
+        cancelButtonText: '取消',
+      });
+    } catch {
+      return; // 取消
+    }
+    try {
+      await ScreenRecordPlugin.deleteRecording({ id: item.id });
+      showToast('已刪除');
+    } catch (e) {
+      showToast({ message: (e as any)?.message || '無法刪除', duration: 4000 });
+    }
+    await loadRecordings();
+  };
+
   const syncPreviewEnabled = () => {
     void ScreenRecordPlugin.setPreview({ enabled: document.visibilityState !== 'hidden' }).catch(() => {});
   };
@@ -153,5 +203,6 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     document.removeEventListener('visibilitychange', syncPreviewEnabled);
   });
 
-  return { supported, recording, active, buttonLabel, busy, toggle, recordWeb, previewVisible, previewStage, previewImage, tapPreview };
+  return { supported, recording, active, buttonLabel, busy, toggle, recordWeb, previewVisible, previewStage, previewImage, tapPreview,
+    recordings, recordingsLoading, loadRecordings, playRecording, deleteRecording };
 }

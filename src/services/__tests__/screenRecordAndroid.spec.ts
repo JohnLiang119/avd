@@ -11,6 +11,9 @@ import {
   isPreviewVisible,
   describePreviewStage,
   previewTapPosition,
+  normalizeRecordings,
+  formatFileSize,
+  describeRecordingItem,
   sanitizePreviewImage,
   buildWebRecordOptions,
   isUserCancelled,
@@ -221,5 +224,31 @@ describe('previewTapPosition', () => {
   it('尺寸或座標無效回傳 null', () => {
     expect(previewTapPosition({ left: 0, top: 0, width: 0, height: 10 }, 1, 1)).toBeNull();
     expect(previewTapPosition(rect, NaN, 1)).toBeNull();
+  });
+});
+
+describe('已錄影片清單', () => {
+  it('normalizeRecordings 丟掉壞項目並新到舊排序', () => {
+    const r = normalizeRecordings([
+      { id: 'a', name: 'A.mp4', size: 10, addedAt: 1, durationMs: 0 },
+      { id: '', name: 'bad' },
+      null,
+      { id: 'b', name: 'B.mp4', size: 'x', addedAt: 5 },
+    ]);
+    expect(r.map((i) => i.id)).toEqual(['b', 'a']);
+    expect(r[0].size).toBe(0);
+    expect(normalizeRecordings(undefined)).toEqual([]);
+  });
+  it('formatFileSize', () => {
+    expect(formatFileSize(0)).toBe('0 KB');
+    expect(formatFileSize(500)).toBe('1 KB');
+    expect(formatFileSize(5 * 1024 * 1024)).toBe('5.0 MB');
+    expect(formatFileSize(2.5 * 1024 ** 3)).toBe('2.5 GB');
+  });
+  it('describeRecordingItem 含長度、大小、時間', () => {
+    const t = new Date(2026, 11, 16, 14, 4).getTime();
+    expect(describeRecordingItem({ id: 'a', name: 'n', size: 1024 * 1024, addedAt: t, durationMs: 65000 }))
+      .toBe('01:05  ·  1.0 MB  ·  2026/12/16 14:04');
+    expect(describeRecordingItem({ id: 'a', name: 'n', size: 2048, addedAt: 0, durationMs: 0 })).toBe('2 KB');
   });
 });
