@@ -26,6 +26,8 @@ import android.os.PowerManager;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Display;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -70,7 +72,7 @@ public class WebRecordService extends Service {
     private static final int DENSITY_DPI = 320;
 
     private static final long FIND_VIDEO_TIMEOUT_MS = 90_000L;
-    private static final long PLAY_TIMEOUT_MS = 30_000L;
+    private static final long PLAY_TIMEOUT_MS = 120_000L;
     private static final int MAX_PLAY_RETRIES = 3;
 
     /** 預覽縮圖：與虛擬螢幕同為 16:9，每秒一張。 */
@@ -78,6 +80,56 @@ public class WebRecordService extends Service {
     private static final int PREVIEW_H = 270;
     private static final long PREVIEW_INTERVAL_MS = 1000L;
     private static final int PREVIEW_JPEG_QUALITY = 55;
+
+    /** 讓外掛把使用者在預覽圖上的點擊轉成網頁觸控（單一服務實例）。 */
+    private static WebRecordService instance;
+
+    /** 在虛擬螢幕的網頁上點一下；x、y 為 0..1 的相對位置（預覽圖與虛擬螢幕同為 16:9）。 */
+    static boolean tap(float nx, float ny) {
+        WebRecordService s = instance;
+        if (s == null || s.phase == Phase.IDLE || s.phase == Phase.ENDING) return false;
+        s.main.post(new TapTask(s, nx, ny));
+        return true;
+    }
+
+    private static final class TapTask implements Runnable {
+        private final WebRecordService service;
+        private final float nx;
+        private final float ny;
+
+        TapTask(WebRecordService service, float nx, float ny) {
+            this.service = service;
+            this.nx = nx;
+            this.ny = ny;
+        }
+
+        @Override
+        public void run() {
+            service.dispatchTap(nx, ny);
+        }
+    }
+
+    private void dispatchTap(float nx, float ny) {
+        final WebView wv = webView;
+        if (wv == null || wv.getWidth() <= 0 || wv.getHeight() <= 0) return;
+        final float x = Math.max(0f, Math.min(1f, nx)) * wv.getWidth();
+        final float y = Math.max(0f, Math.min(1f, ny)) * wv.getHeight();
+        long t = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0);
+        down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        wv.dispatchTouchEvent(down);
+        down.recycle();
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                long u = SystemClock.uptimeMillis();
+                MotionEvent up = MotionEvent.obtain(t, u, MotionEvent.ACTION_UP, x, y, 0);
+                up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                wv.dispatchTouchEvent(up);
+                up.recycle();
+            }
+        }, 80L);
+    }
 
     private enum Phase { IDLE, LOADING, STARTING, PLAYING, ENDING }
 
@@ -163,6 +215,7 @@ public class WebRecordService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         createChannel();
     }
 
@@ -215,6 +268,7 @@ public class WebRecordService extends Service {
             cancel("網頁錄影已中止");
         }
         releaseAll();
+        if (instance == this) instance = null;
         super.onDestroy();
     }
 
@@ -320,6 +374,17 @@ public class WebRecordService extends Service {
                     ScreenRecordManager.get().onStage("已點擊「" + labelOf(json) + "」，等待影片出現…");
                 }
                 break;
+            case "tapAt":
+                try {
+                    JSONObject o = new JSONObject(json);
+                    dispatchTap((float) o.optDouble("x", -1), (float) o.optDouble("y", -1));
+                    if (phase == Phase.LOADING || phase == Phase.STARTING) {
+                        ScreenRecordManager.get().onStage("已點擊「" + labelOf(json) + "」，等待播放…");
+                    }
+                } catch (Exception ignored) {
+                    // 座標格式錯誤就略過
+                }
+                break;
             case "ready":
                 if (phase == Phase.LOADING) beginRecording();
                 break;
@@ -375,7 +440,7 @@ public class WebRecordService extends Service {
         recording = true;
         phase = Phase.STARTING;
         ScreenRecordManager.get().onStarted(output.name, maxDurationSec, withAudio);
-        ScreenRecordManager.get().onStage("找到影片，已開始錄影，等待播放…");
+        ScreenRecordManager.get().onStage("找到影片，已開始錄影，等待播放…（沒開始請點預覽畫面上的播放鍵）");
         updateNotification(buildNotification("錄影中，可以繼續使用手機"));
         main.postDelayed(autoStopTask, maxDurationSec * 1000L);
         main.postDelayed(playTimeout, PLAY_TIMEOUT_MS);

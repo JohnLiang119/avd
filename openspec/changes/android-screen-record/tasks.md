@@ -50,3 +50,9 @@
 - [x] 3.1 `npm test`、`npx vue-tsc --noEmit`、`npm run build`。
 - [x] 3.2 以開發分支手動觸發 `release.yml`（只編譯）確認 APK 與 MSI。
 - [ ] 3.3 進版、PR、合併、確認 Release 含 APK 與 MSI。
+
+## 2g. 預覽圖可點與自動點擊修正
+
+- [x] 2g.1 腳本：`started` 旗標、放寬比對、`tapAt` 事件；原生端 `dispatchTap`／`tapPreview`、播放逾時 120 秒。
+- [x] 2g.2 前端：`previewTapPosition`、預覽圖點擊轉送、提示文字與 vitest。
+- [ ] 2g.3 驗證、進版（v1.0.158）、雲端編譯、合併；實機確認點預覽圖能點到按鈕（待使用者回報）。

@@ -77,6 +77,20 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         call.resolve();
     }
 
+    /** 使用者在預覽圖上點一下：x、y 為 0..1 的相對位置，轉成虛擬螢幕網頁的觸控。 */
+    @PluginMethod
+    public void tapPreview(PluginCall call) {
+        Double x = call.getDouble("x");
+        Double y = call.getDouble("y");
+        if (x == null || y == null || x.isNaN() || y.isNaN()) {
+            call.reject("缺少座標");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("sent", WebRecordService.tap(x.floatValue(), y.floatValue()));
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void getStatus(PluginCall call) {
         try {

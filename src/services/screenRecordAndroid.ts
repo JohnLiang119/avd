@@ -163,3 +163,18 @@ export function describeSavedRecording(status: RecordStatus): string {
 export function isUserCancelled(error: unknown): boolean {
   return (error as { code?: string } | null)?.code === 'CANCELLED';
 }
+
+/**
+ * 把使用者在預覽圖上的點擊位置換成 0..1 的相對座標（預覽圖與虛擬螢幕同為 16:9，直接按比例對應）。
+ * 圖片尺寸無效時回傳 null；超出範圍的點擊夾回邊界。
+ */
+export function previewTapPosition(
+  rect: { left: number; top: number; width: number; height: number },
+  clientX: number,
+  clientY: number,
+): { x: number; y: number } | null {
+  if (!(rect.width > 0) || !(rect.height > 0)) return null;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+  const clamp = (n: number) => Math.min(1, Math.max(0, n));
+  return { x: clamp((clientX - rect.left) / rect.width), y: clamp((clientY - rect.top) / rect.height) };
+}

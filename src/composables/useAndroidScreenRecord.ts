@@ -18,6 +18,7 @@ import {
   isPreviewVisible,
   describePreviewStage,
   sanitizePreviewImage,
+  previewTapPosition,
   buildWebRecordOptions,
   describeSavedRecording,
   isUserCancelled,
@@ -113,6 +114,15 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     }
   };
 
+  /** 使用者在預覽圖上點一下，幫背景網頁點（例如「點擊試看」沒被自動點到時）。 */
+  const tapPreview = (e: MouseEvent) => {
+    const el = e.currentTarget as HTMLElement | null;
+    if (!el || !previewVisible.value) return;
+    const pos = previewTapPosition(el.getBoundingClientRect(), e.clientX, e.clientY);
+    if (!pos) return;
+    void ScreenRecordPlugin.tapPreview(pos).catch(() => {});
+  };
+
   const syncPreviewEnabled = () => {
     void ScreenRecordPlugin.setPreview({ enabled: document.visibilityState !== 'hidden' }).catch(() => {});
   };
@@ -143,5 +153,5 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     document.removeEventListener('visibilitychange', syncPreviewEnabled);
   });
 
-  return { supported, recording, active, buttonLabel, busy, toggle, recordWeb, previewVisible, previewStage, previewImage };
+  return { supported, recording, active, buttonLabel, busy, toggle, recordWeb, previewVisible, previewStage, previewImage, tapPreview };
 }
