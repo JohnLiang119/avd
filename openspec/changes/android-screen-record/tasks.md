@@ -34,6 +34,11 @@
 - [x] 2d.3 前端：`extractWebUrl`、`buildWebRecordOptions`、`recordWeb`、「準備中」按鈕狀態、網址列「●」鈕、`ACTION_GLYPH.record` 與 vitest。
 - [x] 2d.4 驗證、進版（v1.0.155）、雲端編譯、合併；**實機驗證虛擬螢幕與 Presentation（待使用者回報）**。
 
+## 2e. 自動點播放鈕
+
+- [x] 2e.1 `WebRecordScript`：白名單比對自動點「試看／播放」、`__avdPlay` 已在播放時立即回報 `playing`；以瀏覽器模擬驗證只點試看、不點付費／會員／下載按鈕。
+- [x] 2e.2 驗證、進版（v1.0.156）、雲端編譯、合併；實機以優酷手機版驗證（待使用者回報）。
+
 ## 3. 驗證與發布
 
 - [x] 3.1 `npm test`、`npx vue-tsc --noEmit`、`npm run build`。
