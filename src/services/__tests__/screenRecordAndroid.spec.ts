@@ -17,6 +17,8 @@ import {
   sanitizePreviewImage,
   buildWebRecordOptions,
   isUserCancelled,
+  normalizeAudioMode,
+  effectiveMute,
   type RecordStatus,
 } from '../screenRecordAndroid';
 
@@ -102,11 +104,11 @@ describe('時間控制設定', () => {
     expect(sanitizeDelaySeconds(100)).toBe(30);
   });
   it('buildStartOptions：分鐘轉成秒，倒數維持秒', () => {
-    expect(buildStartOptions(17, 7)).toEqual({ maxDurationSec: 1020, delaySec: 7, audio: false });
-    expect(buildStartOptions(0, 0)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false });
-    expect(buildStartOptions(720, 30)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false });
-    expect(buildStartOptions('', undefined)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false });
-    expect(buildStartOptions(99999, 99)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false });
+    expect(buildStartOptions(17, 7)).toEqual({ maxDurationSec: 1020, delaySec: 7, audio: false, audioMode: 'off', mute: false });
+    expect(buildStartOptions(0, 0)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false, audioMode: 'off', mute: false });
+    expect(buildStartOptions(720, 30)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false, audioMode: 'off', mute: false });
+    expect(buildStartOptions('', undefined)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false, audioMode: 'off', mute: false });
+    expect(buildStartOptions(99999, 99)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false, audioMode: 'off', mute: false });
   });
 });
 
@@ -168,9 +170,9 @@ describe('extractWebUrl', () => {
 
 describe('buildWebRecordOptions', () => {
   it('帶出網址、分鐘轉秒、audio 只有 true 才算', () => {
-    expect(buildWebRecordOptions('https://a.com/v', 10, true)).toEqual({ url: 'https://a.com/v', maxDurationSec: 600, audio: true });
-    expect(buildWebRecordOptions('https://a.com/v', 0)).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false });
-    expect(buildWebRecordOptions('https://a.com/v', '', 'yes')).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false });
+    expect(buildWebRecordOptions('https://a.com/v', 10, true)).toEqual({ url: 'https://a.com/v', maxDurationSec: 600, audio: true, audioMode: 'mic', mute: false });
+    expect(buildWebRecordOptions('https://a.com/v', 0)).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false, audioMode: 'off', mute: false });
+    expect(buildWebRecordOptions('https://a.com/v', '', 'yes')).toEqual({ url: 'https://a.com/v', maxDurationSec: 0, audio: false, audioMode: 'off', mute: false });
   });
 });
 
@@ -250,5 +252,31 @@ describe('已錄影片清單', () => {
     expect(describeRecordingItem({ id: 'a', name: 'n', size: 1024 * 1024, addedAt: t, durationMs: 65000 }))
       .toBe('01:05  ·  1.0 MB  ·  2026/12/16 14:04');
     expect(describeRecordingItem({ id: 'a', name: 'n', size: 2048, addedAt: 0, durationMs: 0 })).toBe('2 KB');
+  });
+});
+
+describe('聲音來源與錄製時靜音', () => {
+  it('normalizeAudioMode：只認 mic／internal，舊版 true＝麥克風，其餘不錄', () => {
+    expect(normalizeAudioMode('internal')).toBe('internal');
+    expect(normalizeAudioMode('mic')).toBe('mic');
+    expect(normalizeAudioMode(true)).toBe('mic');
+    expect(normalizeAudioMode('yes')).toBe('off');
+    expect(normalizeAudioMode(undefined)).toBe('off');
+  });
+  it('靜音只在內部音訊且明確為 true 時生效', () => {
+    expect(effectiveMute('internal', true)).toBe(true);
+    expect(effectiveMute('mic', true)).toBe(false);
+    expect(effectiveMute('off', true)).toBe(false);
+    expect(effectiveMute('internal', 'true')).toBe(false);
+  });
+  it('buildStartOptions／buildWebRecordOptions 帶出 audioMode 與 mute', () => {
+    expect(buildStartOptions(1, 0, 'internal', true)).toMatchObject({ audio: true, audioMode: 'internal', mute: true });
+    expect(buildStartOptions(1, 0, 'mic', true)).toMatchObject({ audioMode: 'mic', mute: false });
+    expect(buildWebRecordOptions('https://a.com', 1, 'internal', true)).toMatchObject({ audioMode: 'internal', mute: true });
+  });
+  it('內部音訊被降級時的提示與麥克風不同', () => {
+    expect(audioFallbackNotice('internal', { audio: false })).toContain('內部音訊');
+    expect(audioFallbackNotice('mic', { audio: false })).toContain('麥克風');
+    expect(audioFallbackNotice('off', { audio: false })).toBeNull();
   });
 });

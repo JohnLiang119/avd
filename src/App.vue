@@ -1130,9 +1130,22 @@
             螢幕錄影
           </p>
           <van-cell-group inset style="margin: 0; border: 1px solid #e2e8f0;">
-            <van-cell title="錄製聲音" label="開啟後同時錄麥克風（旁白、現場聲）；手機內部播放的聲音無法錄入" center>
+            <van-cell title="錄製聲音" label="內部音訊＝錄手機播放的聲音（影片原聲，需 Android 10 以上，錄網頁時會多一次螢幕擷取授權）；麥克風＝錄旁白與環境聲" center>
               <template #right-icon>
-                <van-switch v-model="recordAudio" size="18px" aria-label="錄製麥克風聲音" />
+                <select
+                  v-model="recordAudioMode"
+                  aria-label="錄製聲音來源"
+                  style="font-size: 13px; padding: 4px 6px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; color: #0f172a;"
+                >
+                  <option value="off">不錄聲音</option>
+                  <option value="internal">內部音訊</option>
+                  <option value="mic">麥克風</option>
+                </select>
+              </template>
+            </van-cell>
+            <van-cell title="錄製時手機靜音" label="只對內部音訊有效：錄的時候手機不出聲，存下來的檔案仍有聲音。結束後自動還原媒體音量" center>
+              <template #right-icon>
+                <van-switch v-model="recordMute" size="18px" :disabled="recordAudioMode !== 'internal'" aria-label="錄製時手機靜音" />
               </template>
             </van-cell>
             <van-cell title="時長上限" label="輸入分鐘數，時間到自動停止並存檔；0 或留空＝不限（最多 720）" center>
@@ -6623,10 +6636,12 @@ onUnmounted(() => {
 // 手機螢幕錄影（Android）：與上面的 Windows 版互斥，各自只在自己的平台啟用
 const recordMaxMinutes = storage.defineSetting('avd_record_max_minutes', 0);
 const recordDelaySec = storage.defineSetting('avd_record_delay_sec', 0);
-const recordAudio = storage.defineSetting('avd_record_audio', false);
+const recordAudio = storage.defineSetting('avd_record_audio', false); // 舊版開關（麥克風），只用來決定新設定的預設值
+const recordAudioMode = storage.defineSetting('avd_record_audio_mode', recordAudio.value ? 'mic' : 'off');
+const recordMute = storage.defineSetting('avd_record_mute', false);
 const androidRec = useAndroidScreenRecord({
   onError: (message) => reportError('螢幕錄影', message),
-  getTimeSettings: () => ({ maxMinutes: recordMaxMinutes.value, delaySec: recordDelaySec.value, audio: recordAudio.value }),
+  getTimeSettings: () => ({ maxMinutes: recordMaxMinutes.value, delaySec: recordDelaySec.value, audio: recordAudioMode.value, mute: recordMute.value }),
 });
 const screenRec = useScreenRecorder({ onError: (message) => reportError('螢幕錄影', message) });
 

@@ -64,3 +64,9 @@
 - [ ] 2h.3 驗證、進版（v1.0.159）、雲端編譯、合併；實機確認清單、播放、刪除（待使用者回報）。
 
 - [x] 2h.4 修正：播放後藏掉蓋在影片上的封面層（D14），瀏覽器模擬驗證。
+
+## 2i. 內部音訊與錄製時靜音
+
+- [x] 2i.1 原生端：`InternalAudio`（擷取＋AAC＋靜音）、`Mp4Mux`（合併）、`RecordOutput` 暫存模式、兩個服務與外掛的 `audioMode`／`mute`、清單與 `allowAudioPlaybackCapture`。
+- [x] 2i.2 前端：聲音來源選單、「錄製時手機靜音」開關、`normalizeAudioMode`／`effectiveMute` 與 vitest。
+- [ ] 2i.3 驗證、進版（v1.0.160）、雲端編譯、合併；實機確認有聲音、靜音時檔案仍有聲音（待使用者回報）。

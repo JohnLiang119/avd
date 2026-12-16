@@ -46,6 +46,10 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
     public void load() {
         super.load();
         ScreenRecordManager.get().addListener(this);
+        // 上次錄影若被中斷，媒體音量可能還停在「錄製時靜音」的 0：沒有進行中的錄影就還原
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !ScreenRecordManager.get().isActive()) {
+            InternalAudio.restoreMute(getContext());
+        }
     }
 
     @Override
@@ -177,8 +181,31 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** 前端要求的聲音來源：off／mic／internal；沒給 audioMode 時沿用舊的 audio 布林（＝mic）。 */
+    private static String requestedAudioMode(PluginCall call) {
+        String mode = call.getString("audioMode");
+        if ("mic".equals(mode) || "internal".equals(mode) || "off".equals(mode)) return mode;
+        return Boolean.TRUE.equals(call.getBoolean("audio", false)) ? "mic" : "off";
+    }
+
+    /** 實際會用的聲音來源：沒有麥克風權限、或手機不支援內部音訊（API 29 以前）就降為 off。 */
+    private String effectiveAudioMode(PluginCall call) {
+        String mode = requestedAudioMode(call);
+        if ("off".equals(mode) || !microphoneGranted()) return "off";
+        if ("internal".equals(mode) && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "off";
+        return mode;
+    }
+
+    private JSObject audioResult(PluginCall call, String mode) {
+        JSObject ret = new JSObject();
+        ret.put("audio", !"off".equals(mode));
+        ret.put("audioMode", mode);
+        ret.put("muted", "internal".equals(mode) && Boolean.TRUE.equals(call.getBoolean("mute", false)));
+        return ret;
+    }
+
     private void requestMicrophoneIfNeeded(PluginCall call) {
-        if (Boolean.TRUE.equals(call.getBoolean("audio", false)) && !microphoneGranted()) {
+        if (!"off".equals(requestedAudioMode(call)) && !microphoneGranted()) {
             requestPermissionForAlias("microphone", call, "microphonePermissionResult");
             return;
         }
@@ -191,19 +218,23 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         requestCapture(call);
     }
 
-    private void launchWebRecorder(PluginCall call) {
-        boolean audio = Boolean.TRUE.equals(call.getBoolean("audio", false)) && microphoneGranted();
+    private void launchWebRecorder(PluginCall call, int resultCode, Intent projectionData) {
+        String mode = effectiveAudioMode(call);
+        // 內部音訊需要投影授權；沒拿到就退回不錄聲音
+        if ("internal".equals(mode) && projectionData == null) mode = "off";
+        boolean mute = "internal".equals(mode) && Boolean.TRUE.equals(call.getBoolean("mute", false));
         WebRecordService.start(getContext(), call.getString("url").trim(),
-                ScreenRecordProfile.webMaxDurationSec(call.getInt("maxDurationSec", 0)), audio);
-        // 實際開始與否由 recordStatus 事件通知；回報這次是否會錄聲音
-        JSObject ret = new JSObject();
-        ret.put("audio", audio);
+                ScreenRecordProfile.webMaxDurationSec(call.getInt("maxDurationSec", 0)), mode, mute,
+                resultCode, projectionData);
+        // 實際開始與否由 recordStatus 事件通知；回報這次實際的聲音來源
+        JSObject ret = audioResult(call, mode);
+        ret.put("muted", mute);
         call.resolve(ret);
     }
 
     private void requestCapture(PluginCall call) {
-        if (call.getString("url") != null) {
-            launchWebRecorder(call);
+        if (call.getString("url") != null && !"internal".equals(effectiveAudioMode(call))) {
+            launchWebRecorder(call, Activity.RESULT_CANCELED, null);
             return;
         }
         try {
@@ -228,15 +259,21 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
             call.reject("已取消", "CANCELLED");
             return;
         }
+        if (call.getString("url") != null) {
+            // 網頁錄影＋內部音訊：這次授權只用來擷取播放聲音
+            launchWebRecorder(call, result.getResultCode(), data);
+            return;
+        }
         // 時間控制參數（前端設定）：時長上限秒數（0＝不限）與開始倒數秒數；原生端再夾一次範圍
         int maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(call.getInt("maxDurationSec", 0));
         int delaySec = ScreenRecordProfile.clampDelaySec(call.getInt("delaySec", 0));
         // 要求錄音且麥克風權限已授予才錄；否則這次只錄畫面
-        boolean audio = Boolean.TRUE.equals(call.getBoolean("audio", false)) && microphoneGranted();
-        ScreenRecordService.start(getContext(), result.getResultCode(), data, maxDurationSec, delaySec, audio);
-        // 實際開始與否由 recordStatus 事件通知；這裡只表示授權已交給錄影服務，並回報是否會錄聲音
-        JSObject ret = new JSObject();
-        ret.put("audio", audio);
+        String mode = effectiveAudioMode(call);
+        boolean mute = "internal".equals(mode) && Boolean.TRUE.equals(call.getBoolean("mute", false));
+        ScreenRecordService.start(getContext(), result.getResultCode(), data, maxDurationSec, delaySec, mode, mute);
+        // 實際開始與否由 recordStatus 事件通知；這裡只表示授權已交給錄影服務，並回報實際的聲音來源
+        JSObject ret = audioResult(call, mode);
+        ret.put("muted", mute);
         call.resolve(ret);
     }
 

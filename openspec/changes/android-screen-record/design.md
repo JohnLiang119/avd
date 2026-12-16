@@ -79,3 +79,15 @@ API 29+ 以 MediaStore 查詢（本 App 自己建立的項目不需儲存權限�
 `z-index` 再大也蓋不過。做法：影片真的開始播放後，每 0.7 秒用 `elementFromPoint` 在畫面 4×4 格點取樣，
 最上層若不是影片（也不是影片的祖先），就設 `visibility:hidden` 與 `pointer-events:none`，直到影片成為最上層。
 播放前不藏，免得誤藏還沒點的「點擊試看」。
+
+### D15 內部音訊（手機播放的聲音）：AudioPlaybackCapture＋事後合併，不動影片管線
+MediaRecorder 只能錄麥克風，所以內部音訊走另一條路：`AudioPlaybackCaptureConfiguration`（API 29+，需 RECORD_AUDIO 與 MediaProjection），
+以 `AudioRecord` 讀 PCM（44.1 kHz 立體聲）→ `MediaCodec` AAC → 暫存 `.m4a`。影片仍由原本的 MediaRecorder 錄（無聲、寫暫存檔），
+結束時 `Mp4Mux` 用 `MediaExtractor`＋`MediaMuxer` 把兩者**不重新編碼**地合併進最終 MP4（MediaStore 的檔案描述元）。
+好處是影片管線完全不動；代價是多一個暫存檔與結束時的合併時間。合併失敗就退回「不含聲音的影片」，不丟畫面。
+對時：音訊先於影片開始，記下兩者開始時間差，合併時把音訊平移並丟掉影片開始前的部分。
+聲音來源三選一：不錄／麥克風（原做法，MediaRecorder）／內部音訊。內部音訊在 API 29 以前降級為不錄並提示。
+螢幕錄影擷取整支手機的媒體聲音；網頁錄影只擷取本 App 自己的播放（`addMatchingUid`），不會錄到別的 App 的聲音。
+網頁錄影原本不需要螢幕擷取授權；選內部音訊時需要一次授權（只用來擷取播放聲音，不建立螢幕鏡像），服務前景型別加 `mediaProjection`。
+「錄製時靜音」：開始時把媒體音量調成 0、結束時還原；原音量先存 SharedPreferences，程序被殺後下次啟動也會還原。
+僅內部音訊可用（麥克風模式靜音會把聲音錄沒）。依 Android 的設計，環回擷取走獨立的音量，通常不受喇叭音量影響，但各家手機行為未實機驗證。

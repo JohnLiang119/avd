@@ -73,16 +73,34 @@ export function sanitizeDelaySeconds(value: unknown): number {
   return sanitizeInput(value, RECORD_DELAY_SECONDS_LIMIT);
 }
 
-/** 傳給原生 `start` 的參數：時間控制（秒）與是否錄麥克風聲音。 */
+/** 聲音來源：不錄、麥克風、內部音訊（手機播放的聲音，需 Android 10 以上）。 */
+export type AudioMode = 'off' | 'mic' | 'internal';
+
+/** 把設定值整理成合法的聲音來源；舊版的布林 true 視為麥克風，其餘一律不錄。 */
+export function normalizeAudioMode(value: unknown): AudioMode {
+  if (value === 'mic' || value === 'internal') return value;
+  return value === true ? 'mic' : 'off';
+}
+
+/** 「錄製時靜音」只在內部音訊時有意義（麥克風模式靜音會把聲音也錄沒）。 */
+export function effectiveMute(mode: unknown, mute: unknown): boolean {
+  return normalizeAudioMode(mode) === 'internal' && mute === true;
+}
+
+/** 傳給原生 `start` 的參數：時間控制（秒）、聲音來源與錄製時是否靜音。 */
 export function buildStartOptions(
   maxMinutes: unknown,
   delaySec: unknown,
-  audio: unknown = false,
-): { maxDurationSec: number; delaySec: number; audio: boolean } {
+  audio: unknown = 'off',
+  mute: unknown = false,
+): { maxDurationSec: number; delaySec: number; audio: boolean; audioMode: AudioMode; mute: boolean } {
+  const audioMode = normalizeAudioMode(audio);
   return {
     maxDurationSec: sanitizeMaxMinutes(maxMinutes) * 60,
     delaySec: sanitizeDelaySeconds(delaySec),
-    audio: audio === true,
+    audio: audioMode !== 'off',
+    audioMode,
+    mute: effectiveMute(audioMode, mute),
   };
 }
 
@@ -101,12 +119,16 @@ export function extractWebUrl(text: string): string | null {
 export function buildWebRecordOptions(
   url: string,
   maxMinutes: unknown,
-  audio: unknown = false,
-): { url: string; maxDurationSec: number; audio: boolean } {
+  audio: unknown = 'off',
+  mute: unknown = false,
+): { url: string; maxDurationSec: number; audio: boolean; audioMode: AudioMode; mute: boolean } {
+  const audioMode = normalizeAudioMode(audio);
   return {
     url,
     maxDurationSec: sanitizeMaxMinutes(maxMinutes) * 60,
-    audio: audio === true,
+    audio: audioMode !== 'off',
+    audioMode,
+    mute: effectiveMute(audioMode, mute),
   };
 }
 
@@ -114,10 +136,14 @@ export function buildWebRecordOptions(
  * 要求錄聲音、但原生端回報這次不錄（麥克風權限被拒）時的提示；其餘情況不提示。
  * 回傳 null 表示不必顯示任何訊息。
  */
-export function audioFallbackNotice(requested: boolean, result: unknown): string | null {
-  if (!requested) return null;
+export function audioFallbackNotice(requested: unknown, result: unknown): string | null {
+  const mode = normalizeAudioMode(requested);
+  if (mode === 'off') return null;
   const granted = (result as { audio?: boolean } | null | undefined)?.audio;
-  return granted === false ? '沒有麥克風權限，這次只錄畫面（可到系統設定開啟）' : null;
+  if (granted !== false) return null;
+  return mode === 'internal'
+    ? '沒有錄音權限或這支手機不支援內部音訊（需 Android 10 以上），這次只錄畫面'
+    : '沒有麥克風權限，這次只錄畫面（可到系統設定開啟）';
 }
 
 /** 是否顯示網頁錄影的預覽區：只有網頁錄影、且在準備或錄製中才顯示。 */
