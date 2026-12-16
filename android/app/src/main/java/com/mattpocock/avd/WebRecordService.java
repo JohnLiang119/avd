@@ -10,6 +10,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.hardware.display.DisplayManager;
@@ -21,8 +23,10 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Display;
+import android.view.PixelCopy;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -34,6 +38,8 @@ import android.webkit.WebViewClient;
 import androidx.core.app.NotificationCompat;
 
 import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 
 /**
  * 背景錄網頁影片（android-screen-record design.md D9）。
@@ -67,6 +73,12 @@ public class WebRecordService extends Service {
     private static final long PLAY_TIMEOUT_MS = 30_000L;
     private static final int MAX_PLAY_RETRIES = 3;
 
+    /** 預覽縮圖：與虛擬螢幕同為 16:9，每秒一張。 */
+    private static final int PREVIEW_W = 480;
+    private static final int PREVIEW_H = 270;
+    private static final long PREVIEW_INTERVAL_MS = 1000L;
+    private static final int PREVIEW_JPEG_QUALITY = 55;
+
     private enum Phase { IDLE, LOADING, STARTING, PLAYING, ENDING }
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -84,6 +96,7 @@ public class WebRecordService extends Service {
     private boolean withAudio;
     private int maxDurationSec;
     private int playRetries;
+    private boolean previewBusy;
 
     private final Runnable findTimeout = new Runnable() {
         @Override
@@ -104,6 +117,17 @@ public class WebRecordService extends Service {
                 autoStopped = true;
                 finishRecording();
             }
+        }
+    };
+
+    /** 每秒擷取一張預覽縮圖給畫面（畫面不在看、或沒有監聽者時略過）。 */
+    private final Runnable previewTask = new Runnable() {
+        @Override
+        public void run() {
+            if (phase == Phase.ENDING || phase == Phase.IDLE) return;
+            ScreenRecordManager m = ScreenRecordManager.get();
+            if (m.isPreviewEnabled() && m.hasListeners() && !previewBusy) capturePreview();
+            main.postDelayed(this, PREVIEW_INTERVAL_MS);
         }
     };
 
@@ -168,12 +192,13 @@ public class WebRecordService extends Service {
             return START_NOT_STICKY;
         }
         phase = Phase.LOADING;
-        ScreenRecordManager.get().onPreparing();
+        ScreenRecordManager.get().onPreparing("正在載入網頁…");
         try {
             goForeground(buildNotification("正在開啟網頁…"));
             acquireWakeLock();
             setup(url.trim());
             main.postDelayed(findTimeout, FIND_VIDEO_TIMEOUT_MS);
+            main.postDelayed(previewTask, PREVIEW_INTERVAL_MS);
         } catch (Exception e) {
             Log.e(TAG, "建立虛擬螢幕失敗", e);
             fail("這支手機無法背景錄製網頁：" + e.getMessage());
@@ -290,6 +315,11 @@ public class WebRecordService extends Service {
 
     private void handleWebEvent(String type, String json) {
         switch (type) {
+            case "clicked":
+                if (phase == Phase.LOADING) {
+                    ScreenRecordManager.get().onStage("已點擊「" + labelOf(json) + "」，等待影片出現…");
+                }
+                break;
             case "ready":
                 if (phase == Phase.LOADING) beginRecording();
                 break;
@@ -297,15 +327,20 @@ public class WebRecordService extends Service {
                 if (phase == Phase.STARTING) {
                     main.removeCallbacks(playTimeout);
                     phase = Phase.PLAYING;
+                    ScreenRecordManager.get().onStage("播放中，錄影進行中");
                 }
                 break;
             case "ended":
-                if (phase == Phase.PLAYING && recording) finishRecording();
+                if (phase == Phase.PLAYING && recording) {
+                    ScreenRecordManager.get().onStage("影片播完，正在存檔…");
+                    finishRecording();
+                }
                 break;
             case "playError":
                 if (phase == Phase.STARTING && playRetries < MAX_PLAY_RETRIES) {
                     playRetries++;
                     Log.w(TAG, "play() 被拒，重試 " + playRetries + "：" + json);
+                    ScreenRecordManager.get().onStage("播放被網站擋下，重試 " + playRetries + "/" + MAX_PLAY_RETRIES + "…");
                     main.postDelayed(new Runnable() {
                         @Override
                         public void run() {
@@ -316,6 +351,14 @@ public class WebRecordService extends Service {
                 break;
             default:
                 break;
+        }
+    }
+
+    private static String labelOf(String json) {
+        try {
+            return new JSONObject(json).optString("label", "播放");
+        } catch (Exception e) {
+            return "播放";
         }
     }
 
@@ -332,6 +375,7 @@ public class WebRecordService extends Service {
         recording = true;
         phase = Phase.STARTING;
         ScreenRecordManager.get().onStarted(output.name, maxDurationSec, withAudio);
+        ScreenRecordManager.get().onStage("找到影片，已開始錄影，等待播放…");
         updateNotification(buildNotification("錄影中，可以繼續使用手機"));
         main.postDelayed(autoStopTask, maxDurationSec * 1000L);
         main.postDelayed(playTimeout, PLAY_TIMEOUT_MS);
@@ -405,7 +449,65 @@ public class WebRecordService extends Service {
         stopSelf();
     }
 
+    // ---- 預覽 ----
+
+    /**
+     * 擷取虛擬螢幕上網頁視窗的縮圖。優先用 PixelCopy（會含影片圖層）；不支援或失敗時退回 WebView.draw
+     * （影片區域可能是黑的，但頁面其餘部分仍能看出載入到什麼）。
+     */
+    private void capturePreview() {
+        final Bitmap bmp = Bitmap.createBitmap(PREVIEW_W, PREVIEW_H, Bitmap.Config.ARGB_8888);
+        previewBusy = true;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && presentation != null
+                    && presentation.getWindow() != null) {
+                PixelCopy.request(presentation.getWindow(), null, bmp, new PixelCopy.OnPixelCopyFinishedListener() {
+                    @Override
+                    public void onPixelCopyFinished(int result) {
+                        if (result != PixelCopy.SUCCESS) drawFallback(bmp);
+                        publishPreview(bmp);
+                    }
+                }, main);
+                return;
+            }
+            drawFallback(bmp);
+            publishPreview(bmp);
+        } catch (Exception e) {
+            Log.w(TAG, "擷取預覽失敗", e);
+            previewBusy = false;
+        }
+    }
+
+    private void drawFallback(Bitmap bmp) {
+        try {
+            if (webView == null || webView.getWidth() <= 0 || webView.getHeight() <= 0) return;
+            Canvas c = new Canvas(bmp);
+            c.drawColor(Color.BLACK);
+            c.scale(PREVIEW_W / (float) webView.getWidth(), PREVIEW_H / (float) webView.getHeight());
+            webView.draw(c);
+        } catch (Exception e) {
+            Log.w(TAG, "WebView.draw 預覽失敗", e);
+        }
+    }
+
+    private void publishPreview(Bitmap bmp) {
+        try {
+            if (phase == Phase.ENDING || phase == Phase.IDLE) return;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out);
+            ScreenRecordManager.get().onPreview(
+                    "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+        } catch (Exception e) {
+            Log.w(TAG, "送出預覽失敗", e);
+        } finally {
+            bmp.recycle();
+            previewBusy = false;
+        }
+    }
+
     private void releaseAll() {
+        previewBusy = false;
+        main.removeCallbacks(previewTask);
         main.removeCallbacks(autoStopTask);
         main.removeCallbacks(findTimeout);
         main.removeCallbacks(playTimeout);

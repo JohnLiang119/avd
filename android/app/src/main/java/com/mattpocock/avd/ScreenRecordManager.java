@@ -12,6 +12,9 @@ final class ScreenRecordManager {
 
     interface Listener {
         void onRecordStatus(JSONObject status);
+
+        /** 網頁錄影的預覽畫面（縮圖的 data URL）；只有需要預覽的監聽者實作。 */
+        default void onRecordPreview(String dataUrl) {}
     }
 
     private static final ScreenRecordManager INSTANCE = new ScreenRecordManager();
@@ -31,6 +34,12 @@ final class ScreenRecordManager {
     private long startsAtMs;
     private int maxDurationSec;
     private boolean audio;
+    /** 本次是網頁錄影（背景虛擬螢幕），畫面才顯示預覽。 */
+    private boolean web;
+    /** 目前階段的說明文字（給預覽區顯示）。 */
+    private String stage = "";
+    /** 畫面是否正在看預覽；不在看（App 在背景）時服務不必費力擷取縮圖。 */
+    private volatile boolean previewEnabled = true;
 
     private ScreenRecordManager() {}
 
@@ -52,9 +61,39 @@ final class ScreenRecordManager {
     }
 
     /** 網頁錄影開始載入頁面：此時就算「進行中」，避免重複按。 */
-    synchronized void onPreparing() {
+    synchronized void onPreparing(String stageText) {
         preparing = true;
+        web = true;
+        stage = stageText;
         publish(statusJson());
+    }
+
+    /** 階段說明改變（載入、已點擊、找到影片、播放中…），預覽區據此顯示。 */
+    synchronized void onStage(String stageText) {
+        stage = stageText;
+        publish(statusJson());
+    }
+
+    void setPreviewEnabled(boolean enabled) {
+        previewEnabled = enabled;
+    }
+
+    boolean isPreviewEnabled() {
+        return previewEnabled;
+    }
+
+    boolean hasListeners() {
+        return !listeners.isEmpty();
+    }
+
+    /** 送出一張預覽縮圖（不放進狀態，避免每次狀態查詢都帶一大段圖片）。 */
+    void onPreview(String dataUrl) {
+        for (Listener l : listeners) l.onRecordPreview(dataUrl);
+    }
+
+    private void clearWebState() {
+        web = false;
+        stage = "";
     }
 
     /** 授權後、正式開始前的倒數。 */
@@ -68,6 +107,7 @@ final class ScreenRecordManager {
     synchronized void onCancelled() {
         countdown = false;
         preparing = false;
+        clearWebState();
         recording = false;
         publish(statusJson());
     }
@@ -88,6 +128,7 @@ final class ScreenRecordManager {
         recording = false;
         countdown = false;
         preparing = false;
+        clearWebState();
         JSONObject o = statusJson();
         put(o, "saved", true);
         put(o, "autoStopped", autoStopped);
@@ -102,6 +143,7 @@ final class ScreenRecordManager {
         recording = false;
         countdown = false;
         preparing = false;
+        clearWebState();
         JSONObject o = statusJson();
         put(o, "error", true);
         put(o, "message", message);
@@ -113,6 +155,8 @@ final class ScreenRecordManager {
         put(o, "recording", recording);
         put(o, "countdown", countdown);
         put(o, "preparing", preparing);
+        put(o, "web", web);
+        put(o, "stage", stage);
         put(o, "startsAt", countdown ? startsAtMs : 0);
         put(o, "maxDurationSec", recording ? maxDurationSec : 0);
         put(o, "audio", recording && audio);

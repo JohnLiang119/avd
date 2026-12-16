@@ -51,3 +51,11 @@ API 29+ 以 `MediaStore.Video` 寫入 `Movies/AVD`，錄製期間 `IS_PENDING=1`
 （去掉空白後 ≤8 字，且元素可見），而非「包含某些字」，所以「免廣告看全片」「開通會員」「下載APP」不會被誤點。
 最多嘗試 8 次，偶數次改為先派送 touch 事件再 click（有些 H5 播放器聽 touch）。
 點擊後影片可能已開始播放，因此 `__avdPlay` 發現影片已在播放時立刻回報 `playing`，免得等不到 `playing` 事件而逾時。
+
+### D11 即時預覽：定時擷取縮圖，不影響錄影
+VirtualDisplay 只能有一個 Surface（已給 MediaRecorder），所以不另開第二路輸出，而是每秒對網頁視窗擷取一張縮圖：
+優先用 `PixelCopy`（含影片圖層，API 26+），失敗或不支援時退回 `WebView.draw`（影片區可能是黑的，但頁面其餘部分仍看得出載入到什麼）。
+縮成 480×270、JPEG 品質 55（約 20–30 KB），以獨立的 `recordPreview` 事件傳給畫面，**不放進狀態**，免得每次查狀態都帶一大段圖片。
+畫面不可見（`visibilitychange`）時由前端呼叫 `setPreview({enabled:false})`，服務便不擷取。前端只接受 JPEG data URL。
+階段文字由服務經 `ScreenRecordManager.onStage` 更新（載入、已點擊、找到影片、播放中、重試、存檔），並隨狀態事件送出。
+預覽擷取失敗不得影響錄影；預覽是否黑畫面只反映縮圖擷取方式，不代表錄影檔內容。

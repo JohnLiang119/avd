@@ -63,6 +63,20 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         }
     }
 
+    @Override
+    public void onRecordPreview(String dataUrl) {
+        JSObject o = new JSObject();
+        o.put("image", dataUrl);
+        notifyListeners("recordPreview", o);
+    }
+
+    /** 畫面可見時開啟預覽、退到背景時關閉，省下不必要的縮圖擷取。 */
+    @PluginMethod
+    public void setPreview(PluginCall call) {
+        ScreenRecordManager.get().setPreviewEnabled(Boolean.TRUE.equals(call.getBoolean("enabled", true)));
+        call.resolve();
+    }
+
     @PluginMethod
     public void getStatus(PluginCall call) {
         try {
