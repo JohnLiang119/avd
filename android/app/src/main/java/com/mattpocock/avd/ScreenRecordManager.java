@@ -2,6 +2,8 @@ package com.mattpocock.avd;
 
 import org.json.JSONObject;
 
+import java.util.concurrent.CopyOnWriteArrayList;
+
 /**
  * 螢幕錄影的狀態持有者（design.md D4）。錄影在前景服務中進行，外掛（畫面）可能被銷毀，
  * 所以狀態放在這個單例；外掛重新載入時以 {@link #statusJson()} 取回，並掛上監聽。
@@ -18,7 +20,8 @@ final class ScreenRecordManager {
         return INSTANCE;
     }
 
-    private Listener listener;
+    /** 外掛（回報給畫面）與網頁錄影頁面都要聽狀態，所以是多個監聽者。 */
+    private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private boolean recording;
     private long startedAtMs;
     private String fileName = "";
@@ -29,12 +32,12 @@ final class ScreenRecordManager {
 
     private ScreenRecordManager() {}
 
-    synchronized void setListener(Listener l) {
-        listener = l;
+    void addListener(Listener l) {
+        if (!listeners.contains(l)) listeners.add(l);
     }
 
-    synchronized void clearListener(Listener l) {
-        if (listener == l) listener = null;
+    void removeListener(Listener l) {
+        listeners.remove(l);
     }
 
     synchronized boolean isRecording() {
@@ -106,8 +109,7 @@ final class ScreenRecordManager {
     }
 
     private void publish(JSONObject status) {
-        Listener l = listener;
-        if (l != null) l.onRecordStatus(status);
+        for (Listener l : listeners) l.onRecordStatus(status);
     }
 
     private static void put(JSONObject o, String key, Object value) {

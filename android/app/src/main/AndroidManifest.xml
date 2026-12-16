@@ -75,6 +75,18 @@
             android:exported="false" />
 
         <!--
+            錄網頁影片（android-screen-record design.md D9）：全螢幕橫向的網頁播放頁，
+            自行處理螢幕擷取授權並控制錄影。不鎖定 sensorLandscape 的話錄出來會是直向的黑邊影片。
+        -->
+        <activity
+            android:name=".WebRecordActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density|uiMode"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:launchMode="singleTop"
+            android:exported="false" />
+
+        <!--
             鬧鐘觸發與「會讓既有登錄失效」的系統事件。
 
             exported="false" 不影響接收系統廣播：系統以 SYSTEM_UID 發送，權限檢查

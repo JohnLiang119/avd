@@ -34,3 +34,11 @@ API 29+ 以 `MediaStore.Video` 寫入 `Movies/AVD`，錄製期間 `IS_PENDING=1`
 （Manifest 宣告 `mediaProjection|microphone`，並加 `FOREGROUND_SERVICE_MICROPHONE`、`RECORD_AUDIO`；API 30 起 `startForeground` 帶型別）。
 麥克風權限只在使用者開啟選項時請求；被拒時不阻擋錄影，原生端以 `audio=false` 回報，前端提示「這次只錄畫面」。
 手機內部播放的聲音需要 AudioPlaybackCapture 加自行編碼，不在本次範圍。
+
+### D9 錄網頁影片：App 內 WebView + 腳本控制，先錄影再播放
+為了能「自動播放、偵測結束」，網頁必須在 AVD 自己的 WebView 裡開啟（外部瀏覽器無法控制）。`WebRecordActivity`
+以 `sensorLandscape` 全螢幕開啟，避免錄出直向黑邊影片；系統列隱藏、沒有自己的控制項，免得被錄進去。
+順序為：載入網頁 → 腳本回報找到 video（`ready`）→ 螢幕擷取授權 → 錄影服務回報已開始 → 才呼叫 `video.play()`
+（`mediaPlaybackRequiresUserGesture=false`），這樣開頭不會漏。螢幕尺寸由活動指定給服務，不依賴服務自己查詢的旋轉狀態。
+`ScreenRecordManager` 改為多監聽者（外掛與網頁錄影頁面都要聽）。結束由 `ended`（含廣告防誤判）、時長上限或返回鍵觸發，
+最後以原生 Toast 顯示存檔結果（AVD 畫面在背景時 JS 事件可能收不到）。腳本以 `AvdRec` 橋接回報，網址只接受 http／https。

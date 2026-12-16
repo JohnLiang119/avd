@@ -14,6 +14,8 @@ import {
   recordButtonLabel,
   buildStartOptions,
   audioFallbackNotice,
+  extractWebUrl,
+  buildWebRecordOptions,
   describeSavedRecording,
   isUserCancelled,
   type RecordStatus,
@@ -76,6 +78,32 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     }
   };
 
+  /** 錄網頁影片：開啟網頁、自動錄影並播放，播完自動停止存檔。text 可混有標題文字。 */
+  const recordWeb = async (text: string) => {
+    if (!supported || busy.value) return;
+    if (active.value) {
+      showToast('正在錄影中，請先停止');
+      return;
+    }
+    const url = extractWebUrl(text);
+    if (!url) {
+      showToast('請先在網址欄貼上影片網址（http:// 或 https:// 開頭）');
+      return;
+    }
+    busy.value = true;
+    try {
+      const t = options.getTimeSettings?.();
+      const webOptions = buildWebRecordOptions(url, t?.maxMinutes, t?.audio);
+      const result = await ScreenRecordPlugin.recordWeb(webOptions);
+      const notice = audioFallbackNotice(webOptions.audio, result);
+      if (notice) showToast({ message: notice, duration: 4000 });
+    } catch (e) {
+      if (!isUserCancelled(e)) options.onError?.((e as any)?.message || String(e));
+    } finally {
+      busy.value = false;
+    }
+  };
+
   onMounted(async () => {
     if (!supported) return;
     try {
@@ -93,5 +121,5 @@ export function useAndroidScreenRecord(options: AndroidScreenRecordOptions = {})
     void listener?.remove();
   });
 
-  return { supported, recording, active, buttonLabel, busy, toggle };
+  return { supported, recording, active, buttonLabel, busy, toggle, recordWeb };
 }

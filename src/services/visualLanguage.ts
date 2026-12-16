@@ -67,6 +67,11 @@ export const ACTION_GLYPH = {
    */
   rewind: '«',
   forward: '»',
+  /**
+   * 錄製網頁影片：實心圓是錄影機通用的「錄」記號。放在網址輸入列、送出（↓ 下載）旁邊，
+   * 讀起來是「↓ 下載這個網址、● 錄這個網址」。不用方形（■ 是停止）或三角形（▸ 是播放）。
+   */
+  record: '●',
 } as const;
 
 export type ActionName = keyof typeof ACTION_GLYPH;
