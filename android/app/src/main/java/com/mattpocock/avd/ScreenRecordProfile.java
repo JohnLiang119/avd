@@ -12,6 +12,9 @@ import java.util.TimeZone;
 final class ScreenRecordProfile {
 
     static final int FRAME_RATE = 30;
+    /** 麥克風聲音：單聲道 AAC 128 kbps、44.1 kHz。 */
+    static final int AUDIO_BIT_RATE = 128_000;
+    static final int AUDIO_SAMPLE_RATE = 44_100;
     /** 影片長邊上限；超過時等比縮小。 */
     static final int MAX_LONG_SIDE = 1920;
     private static final int MIN_BIT_RATE = 2_000_000;

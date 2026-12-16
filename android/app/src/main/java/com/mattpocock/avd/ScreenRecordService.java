@@ -54,6 +54,7 @@ public class ScreenRecordService extends Service {
     private static final String EXTRA_DATA = "data";
     private static final String EXTRA_MAX_SEC = "maxDurationSec";
     private static final String EXTRA_DELAY_SEC = "delaySec";
+    private static final String EXTRA_AUDIO = "audio";
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -70,16 +71,19 @@ public class ScreenRecordService extends Service {
     private boolean countingDown;
     private boolean autoStopped;
     private int maxDurationSec;
+    /** 本次是否錄麥克風（design.md D8）。 */
+    private boolean withAudio;
     private Runnable pendingBegin;
     private Runnable autoStopTask;
 
-    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec) {
+    static void start(Context context, int resultCode, Intent data, int maxDurationSec, int delaySec, boolean audio) {
         Intent intent = new Intent(context, ScreenRecordService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
         intent.putExtra(EXTRA_DATA, data);
         intent.putExtra(EXTRA_MAX_SEC, ScreenRecordProfile.clampMaxDurationSec(maxDurationSec));
         intent.putExtra(EXTRA_DELAY_SEC, ScreenRecordProfile.clampDelaySec(delaySec));
+        intent.putExtra(EXTRA_AUDIO, audio);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -131,6 +135,7 @@ public class ScreenRecordService extends Service {
         final Intent data = intent.getParcelableExtra(EXTRA_DATA);
         maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(intent.getIntExtra(EXTRA_MAX_SEC, 0));
         int delaySec = ScreenRecordProfile.clampDelaySec(intent.getIntExtra(EXTRA_DELAY_SEC, 0));
+        withAudio = intent.getBooleanExtra(EXTRA_AUDIO, false);
         if (delaySec <= 0) {
             beginRecording(resultCode, data);
             return START_NOT_STICKY;
@@ -233,7 +238,7 @@ public class ScreenRecordService extends Service {
                 };
                 main.postDelayed(autoStopTask, maxDurationSec * 1000L);
             }
-            ScreenRecordManager.get().onStarted(outputName, maxDurationSec);
+            ScreenRecordManager.get().onStarted(outputName, maxDurationSec, withAudio);
         } catch (Exception e) {
             Log.e(TAG, "開始錄影失敗", e);
             abort("無法開始錄影：" + e.getMessage());
@@ -242,7 +247,12 @@ public class ScreenRecordService extends Service {
 
     private void goForeground(Notification notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            // 錄麥克風時前景服務型別必須含 microphone（API 30 起；Android 14 起缺了會被拒用麥克風）
+            if (withAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            startForeground(NOTIFICATION_ID, notification, type);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
@@ -288,12 +298,20 @@ public class ScreenRecordService extends Service {
     private MediaRecorder createRecorder(int width, int height) throws Exception {
         MediaRecorder r = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 ? new MediaRecorder(this) : new MediaRecorder();
+        // 音訊來源必須在 setOutputFormat 之前設定
+        if (withAudio) r.setAudioSource(MediaRecorder.AudioSource.MIC);
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
         r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
         r.setVideoSize(width, height);
         r.setVideoFrameRate(ScreenRecordProfile.FRAME_RATE);
         r.setVideoEncodingBitRate(ScreenRecordProfile.bitRate(width, height));
+        if (withAudio) {
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            r.setAudioEncodingBitRate(ScreenRecordProfile.AUDIO_BIT_RATE);
+            r.setAudioSamplingRate(ScreenRecordProfile.AUDIO_SAMPLE_RATE);
+            r.setAudioChannels(1);
+        }
         if (outputFd != null) {
             r.setOutputFile(outputFd.getFileDescriptor());
         } else {
@@ -441,6 +459,7 @@ public class ScreenRecordService extends Service {
                 .setContentText(maxDurationSec > 0
                         ? "最長 " + describeDuration(maxDurationSec) + "，點「停止」可提早結束"
                         : "點「停止」結束並存到 " + LOCATION)
+                .setSubText(withAudio ? "含麥克風聲音" : null)
                 .setSmallIcon(android.R.drawable.presence_video_online)
                 .setContentIntent(RadioAlarmScheduler.buildShowIntent(this))
                 .setOngoing(true)

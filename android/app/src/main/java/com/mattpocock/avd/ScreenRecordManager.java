@@ -25,6 +25,7 @@ final class ScreenRecordManager {
     private boolean countdown;
     private long startsAtMs;
     private int maxDurationSec;
+    private boolean audio;
 
     private ScreenRecordManager() {}
 
@@ -59,12 +60,13 @@ final class ScreenRecordManager {
         publish(statusJson());
     }
 
-    synchronized void onStarted(String name, int maxSec) {
+    synchronized void onStarted(String name, int maxSec, boolean withAudio) {
         countdown = false;
         recording = true;
         startedAtMs = System.currentTimeMillis();
         fileName = name;
         maxDurationSec = maxSec;
+        audio = withAudio;
         publish(statusJson());
     }
 
@@ -97,6 +99,7 @@ final class ScreenRecordManager {
         put(o, "countdown", countdown);
         put(o, "startsAt", countdown ? startsAtMs : 0);
         put(o, "maxDurationSec", recording ? maxDurationSec : 0);
+        put(o, "audio", recording && audio);
         put(o, "startedAt", recording ? startedAtMs : 0);
         put(o, "fileName", recording ? fileName : "");
         return o;

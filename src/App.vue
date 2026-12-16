@@ -1077,6 +1077,11 @@
             螢幕錄影
           </p>
           <van-cell-group inset style="margin: 0; border: 1px solid #e2e8f0;">
+            <van-cell title="錄製聲音" label="開啟後同時錄麥克風（旁白、現場聲）；手機內部播放的聲音無法錄入" center>
+              <template #right-icon>
+                <van-switch v-model="recordAudio" size="18px" aria-label="錄製麥克風聲音" />
+              </template>
+            </van-cell>
             <van-cell title="時長上限" label="輸入分鐘數，時間到自動停止並存檔；0 或留空＝不限（最多 720）" center>
               <template #right-icon>
                 <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: #64748b;">
@@ -6530,9 +6535,10 @@ onUnmounted(() => {
 // 手機螢幕錄影（Android）：與上面的 Windows 版互斥，各自只在自己的平台啟用
 const recordMaxMinutes = storage.defineSetting('avd_record_max_minutes', 0);
 const recordDelaySec = storage.defineSetting('avd_record_delay_sec', 0);
+const recordAudio = storage.defineSetting('avd_record_audio', false);
 const androidRec = useAndroidScreenRecord({
   onError: (message) => reportError('螢幕錄影', message),
-  getTimeSettings: () => ({ maxMinutes: recordMaxMinutes.value, delaySec: recordDelaySec.value }),
+  getTimeSettings: () => ({ maxMinutes: recordMaxMinutes.value, delaySec: recordDelaySec.value, audio: recordAudio.value }),
 });
 const screenRec = useScreenRecorder({ onError: (message) => reportError('螢幕錄影', message) });
 

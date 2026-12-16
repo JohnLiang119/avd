@@ -6,6 +6,7 @@ import {
   sanitizeMaxMinutes,
   sanitizeDelaySeconds,
   buildStartOptions,
+  audioFallbackNotice,
   isUserCancelled,
   type RecordStatus,
 } from '../screenRecordAndroid';
@@ -92,11 +93,11 @@ describe('時間控制設定', () => {
     expect(sanitizeDelaySeconds(100)).toBe(30);
   });
   it('buildStartOptions：分鐘轉成秒，倒數維持秒', () => {
-    expect(buildStartOptions(17, 7)).toEqual({ maxDurationSec: 1020, delaySec: 7 });
-    expect(buildStartOptions(0, 0)).toEqual({ maxDurationSec: 0, delaySec: 0 });
-    expect(buildStartOptions(720, 30)).toEqual({ maxDurationSec: 43200, delaySec: 30 });
-    expect(buildStartOptions('', undefined)).toEqual({ maxDurationSec: 0, delaySec: 0 });
-    expect(buildStartOptions(99999, 99)).toEqual({ maxDurationSec: 43200, delaySec: 30 });
+    expect(buildStartOptions(17, 7)).toEqual({ maxDurationSec: 1020, delaySec: 7, audio: false });
+    expect(buildStartOptions(0, 0)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false });
+    expect(buildStartOptions(720, 30)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false });
+    expect(buildStartOptions('', undefined)).toEqual({ maxDurationSec: 0, delaySec: 0, audio: false });
+    expect(buildStartOptions(99999, 99)).toEqual({ maxDurationSec: 43200, delaySec: 30, audio: false });
   });
 });
 
@@ -107,5 +108,27 @@ describe('自動停止的存檔提示', () => {
   });
   it('手動停止不加註', () => {
     expect(describeSavedRecording(rec({ saved: true, autoStopped: false }))).not.toContain('自動停止');
+  });
+});
+
+describe('錄聲音選項', () => {
+  it('buildStartOptions 只有明確的 true 才會要求錄聲音', () => {
+    expect(buildStartOptions(0, 0, true).audio).toBe(true);
+    expect(buildStartOptions(0, 0, false).audio).toBe(false);
+    expect(buildStartOptions(0, 0).audio).toBe(false);
+    expect(buildStartOptions(0, 0, 'true').audio).toBe(false);
+    expect(buildStartOptions(0, 0, 1).audio).toBe(false);
+  });
+  it('權限被拒（原生回報 audio=false）時提示這次只錄畫面', () => {
+    expect(audioFallbackNotice(true, { audio: false })).toContain('只錄畫面');
+  });
+  it('有錄到聲音、或沒要求錄聲音時不提示', () => {
+    expect(audioFallbackNotice(true, { audio: true })).toBeNull();
+    expect(audioFallbackNotice(false, { audio: false })).toBeNull();
+    expect(audioFallbackNotice(false, undefined)).toBeNull();
+  });
+  it('原生端沒回報 audio 欄位（舊版）時不誤報', () => {
+    expect(audioFallbackNotice(true, undefined)).toBeNull();
+    expect(audioFallbackNotice(true, {})).toBeNull();
   });
 });
