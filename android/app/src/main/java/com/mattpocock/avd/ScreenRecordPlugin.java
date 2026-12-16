@@ -32,7 +32,10 @@ import org.json.JSONObject;
         permissions = {
                 // 通知列的計時與「停止」鈕。API 33 起為執行期權限；被拒時錄影照常，
                 // 只是少了通知，仍可從 AVD 主畫面或系統的螢幕分享提示停止。
-                @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})
+                @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS}),
+                // 錄麥克風聲音（design.md D8）。只有使用者在偏好設定開啟時才請求；被拒時
+                // 這一次照常錄畫面，並回報 audio=false 讓前端提示。
+                @Permission(alias = "microphone", strings = {Manifest.permission.RECORD_AUDIO})
         }
 )
 public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Listener {
@@ -81,12 +84,31 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
             requestPermissionForAlias("notifications", call, "notificationPermissionResult");
             return;
         }
-        requestCapture(call);
+        requestMicrophoneIfNeeded(call);
     }
 
     @PermissionCallback
     private void notificationPermissionResult(PluginCall call) {
         // 不論是否授予都繼續：通知只是輔助（見上方 @Permission 說明）
+        requestMicrophoneIfNeeded(call);
+    }
+
+    private boolean microphoneGranted() {
+        return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestMicrophoneIfNeeded(PluginCall call) {
+        if (Boolean.TRUE.equals(call.getBoolean("audio", false)) && !microphoneGranted()) {
+            requestPermissionForAlias("microphone", call, "microphonePermissionResult");
+            return;
+        }
+        requestCapture(call);
+    }
+
+    @PermissionCallback
+    private void microphonePermissionResult(PluginCall call) {
+        // 被拒也繼續：這次只錄畫面，captureResult 會以 audio=false 回報
         requestCapture(call);
     }
 
@@ -116,9 +138,13 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         // 時間控制參數（前端設定）：時長上限秒數（0＝不限）與開始倒數秒數；原生端再夾一次範圍
         int maxDurationSec = ScreenRecordProfile.clampMaxDurationSec(call.getInt("maxDurationSec", 0));
         int delaySec = ScreenRecordProfile.clampDelaySec(call.getInt("delaySec", 0));
-        ScreenRecordService.start(getContext(), result.getResultCode(), data, maxDurationSec, delaySec);
-        // 實際開始與否由 recordStatus 事件通知；這裡只表示授權已交給錄影服務
-        call.resolve();
+        // 要求錄音且麥克風權限已授予才錄；否則這次只錄畫面
+        boolean audio = Boolean.TRUE.equals(call.getBoolean("audio", false)) && microphoneGranted();
+        ScreenRecordService.start(getContext(), result.getResultCode(), data, maxDurationSec, delaySec, audio);
+        // 實際開始與否由 recordStatus 事件通知；這裡只表示授權已交給錄影服務，並回報是否會錄聲音
+        JSObject ret = new JSObject();
+        ret.put("audio", audio);
+        call.resolve(ret);
     }
 
     @PluginMethod

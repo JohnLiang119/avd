@@ -21,6 +21,12 @@
 
 - [x] 2b.5 設定改為自由輸入分鐘數／秒數（v1.0.152）：驗證、進版、雲端編譯、合併。
 
+## 2c. 錄製麥克風聲音
+
+- [x] 2c.1 原生端：`RECORD_AUDIO`／`FOREGROUND_SERVICE_MICROPHONE`、服務型別 `mediaProjection|microphone`、MediaRecorder 音訊來源與 AAC、權限請求與 `audio` 回報、通知註記。
+- [x] 2c.2 前端：「錄製聲音」開關、`buildStartOptions` 帶 `audio`、被拒提示 `audioFallbackNotice` 與 vitest。
+- [x] 2c.3 驗證、進版（v1.0.153）、雲端編譯、合併。
+
 ## 3. 驗證與發布
 
 - [x] 3.1 `npm test`、`npx vue-tsc --noEmit`、`npm run build`。

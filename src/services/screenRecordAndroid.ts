@@ -18,6 +18,8 @@ export interface RecordStatus {
   startsAt?: number;
   /** 本次錄影的時長上限（秒）；0＝不限 */
   maxDurationSec?: number;
+  /** 本次錄影包含麥克風聲音 */
+  audio?: boolean;
   /** 因達到時長上限而自動停止 */
   autoStopped?: boolean;
   /** 開始錄影的時間（epoch 毫秒）；未錄影為 0 */
@@ -65,12 +67,27 @@ export function sanitizeDelaySeconds(value: unknown): number {
   return sanitizeInput(value, RECORD_DELAY_SECONDS_LIMIT);
 }
 
-/** 傳給原生 `start` 的時間控制參數（秒）。 */
-export function buildStartOptions(maxMinutes: unknown, delaySec: unknown): { maxDurationSec: number; delaySec: number } {
+/** 傳給原生 `start` 的參數：時間控制（秒）與是否錄麥克風聲音。 */
+export function buildStartOptions(
+  maxMinutes: unknown,
+  delaySec: unknown,
+  audio: unknown = false,
+): { maxDurationSec: number; delaySec: number; audio: boolean } {
   return {
     maxDurationSec: sanitizeMaxMinutes(maxMinutes) * 60,
     delaySec: sanitizeDelaySeconds(delaySec),
+    audio: audio === true,
   };
+}
+
+/**
+ * 要求錄聲音、但原生端回報這次不錄（麥克風權限被拒）時的提示；其餘情況不提示。
+ * 回傳 null 表示不必顯示任何訊息。
+ */
+export function audioFallbackNotice(requested: boolean, result: unknown): string | null {
+  if (!requested) return null;
+  const granted = (result as { audio?: boolean } | null | undefined)?.audio;
+  return granted === false ? '沒有麥克風權限，這次只錄畫面（可到系統設定開啟）' : null;
 }
 
 /**

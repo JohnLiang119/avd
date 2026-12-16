@@ -28,3 +28,9 @@ API 29+ 以 `MediaStore.Video` 寫入 `Movies/AVD`，錄製期間 `IS_PENDING=1`
 ### D7 時長上限由服務計時
 上限以主執行緒 Handler 延遲任務實作，在開始錄影成功後才排程；任何結束路徑（手動停止、被系統停止、失敗）都要取消該任務。
 時間到走與手動停止相同的收尾流程，狀態附 `autoStopped=true`。原生端再夾一次範圍（上限 0–12 小時、倒數 0–30 秒），不信任前端傳值。
+
+### D8 錄聲音：只錄麥克風，由 MediaRecorder 一併編碼
+`MediaRecorder.AudioSource.MIC` + AAC 與視訊同一個 MP4，不需自行合流。錄音時前景服務型別必須同時含 `microphone`
+（Manifest 宣告 `mediaProjection|microphone`，並加 `FOREGROUND_SERVICE_MICROPHONE`、`RECORD_AUDIO`；API 30 起 `startForeground` 帶型別）。
+麥克風權限只在使用者開啟選項時請求；被拒時不阻擋錄影，原生端以 `audio=false` 回報，前端提示「這次只錄畫面」。
+手機內部播放的聲音需要 AudioPlaybackCapture 加自行編碼，不在本次範圍。
