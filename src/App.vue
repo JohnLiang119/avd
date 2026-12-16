@@ -116,6 +116,14 @@
             :style="GLYPH_BUTTON_STYLE"
             @click="androidRec.recordWeb(url)"
           >{{ ACTION_GLYPH.record }}</van-button>
+          <van-button
+            v-if="androidRec.supported"
+            size="mini"
+            title="已錄好的影片：點一下播放，可刪除"
+            aria-label="已錄影片清單"
+            style="padding: 0 6px; flex-shrink: 0; font-size: 12px;"
+            @click="openRecordings"
+          >錄影檔</van-button>
           <van-button size="mini" native-type="submit" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.submit }}</van-button>
         </div>
       </van-form>
@@ -1451,6 +1459,35 @@
       NFC 讀卡機（design.md D4）：三種狀態互斥 —— 不支援／已關閉／可讀卡，
       無法讀卡時不出現「請將卡片靠近」。Reader Mode 由 watch(showNfcReader) 開關。
     -->
+    <!-- 已錄影片清單（OpenSpec android-screen-record D13）：點列播放，× 刪除 -->
+    <van-popup v-model:show="showRecordings" position="bottom" round closeable :style="{ maxHeight: '85vh' }">
+      <div style="padding: 20px 16px 24px;">
+        <div style="font-size: 16px; font-weight: bold; color: #0f172a; margin-bottom: 4px;">已錄影片</div>
+        <div style="font-size: 12px; color: #64748b; margin-bottom: 12px;">存放在 Movies/AVD。點一下用手機的播放器開啟。</div>
+        <div v-if="androidRec.recordingsLoading.value && !androidRec.recordings.value.length" style="padding: 24px 0; text-align: center; color: #94a3b8; font-size: 13px;">讀取中…</div>
+        <div v-else-if="!androidRec.recordings.value.length" style="padding: 24px 0; text-align: center; color: #94a3b8; font-size: 13px;">還沒有錄好的影片</div>
+        <div v-else style="max-height: 60vh; overflow-y: auto;">
+          <div
+            v-for="item in androidRec.recordings.value"
+            :key="item.id"
+            :style="`display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid ${UI_COLOR.line};`"
+          >
+            <div style="flex: 1; min-width: 0; cursor: pointer;" @click="androidRec.playRecording(item)">
+              <div style="font-size: 14px; color: #0f172a; word-break: break-all;">{{ ACTION_GLYPH.play }} {{ item.name }}</div>
+              <div style="font-size: 12px; color: #64748b; margin-top: 2px;">{{ describeRecordingItem(item) }}</div>
+            </div>
+            <van-button
+              size="mini"
+              :title="`刪除 ${item.name}`"
+              :aria-label="`刪除 ${item.name}`"
+              :style="GLYPH_BUTTON_DANGER_STYLE"
+              @click="androidRec.deleteRecording(item)"
+            >{{ ACTION_GLYPH.deleteFile }}</van-button>
+          </div>
+        </div>
+      </div>
+    </van-popup>
+
     <van-popup v-model:show="showNfcReader" position="bottom" round closeable :style="{ maxHeight: '85vh' }">
       <div style="padding: 20px 16px 24px;">
         <div style="font-size: 16px; font-weight: bold; color: #0f172a; margin-bottom: 12px;">NFC 讀卡機</div>
@@ -2330,6 +2367,7 @@ import {
   RECORD_DELAY_SECONDS_LIMIT,
   sanitizeMaxMinutes,
   sanitizeDelaySeconds,
+  describeRecordingItem,
 } from './services/screenRecordAndroid';
 import { LocalStorageAdapter, TauriStoreAdapter, localStorageLegacyFallback } from './composables/storageAdapters';
 import {
@@ -4395,6 +4433,11 @@ const RADIO_WEEKDAY_LABEL = ['日', '一', '二', '三', '四', '五', '六'];
 // 依「前端是否仍要求感應」自行復原，前端不必重送。
 
 const showNfcReader = ref(false);
+const showRecordings = ref(false);
+const openRecordings = () => {
+  showRecordings.value = true;
+  void androidRec.loadRecordings();
+};
 const nfcStatus = ref<NfcStatus>({ supported: false, enabled: false });
 /** 目前顯示的卡號；純瞬時狀態，清除歷史不影響它（規格「清除歷史」的 MAY） */
 const nfcCurrentUid = ref('');

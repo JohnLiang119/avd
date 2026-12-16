@@ -91,6 +91,44 @@ public class ScreenRecordPlugin extends Plugin implements ScreenRecordManager.Li
         call.resolve(ret);
     }
 
+    /** 已錄好的影片清單（新到舊）。 */
+    @PluginMethod
+    public void listRecordings(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("items", RecordingLibrary.list(getContext()));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("無法讀取錄影清單: " + e.getMessage());
+        }
+    }
+
+    /** 用手機的影片播放器開啟錄影檔。 */
+    @PluginMethod
+    public void playRecording(PluginCall call) {
+        try {
+            RecordingLibrary.play(getContext(), call.getString("id"));
+            call.resolve();
+        } catch (android.content.ActivityNotFoundException e) {
+            call.reject("手機上沒有可播放影片的 App");
+        } catch (Exception e) {
+            call.reject("無法播放: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void deleteRecording(PluginCall call) {
+        try {
+            if (RecordingLibrary.delete(getContext(), call.getString("id"))) {
+                call.resolve();
+            } else {
+                call.reject("無法刪除這個檔案，請到相簿或檔案管理員刪除", "DELETE_FAILED");
+            }
+        } catch (Exception e) {
+            call.reject("無法刪除: " + e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void getStatus(PluginCall call) {
         try {
