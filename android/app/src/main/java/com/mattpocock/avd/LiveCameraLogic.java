@@ -66,6 +66,14 @@ final class LiveCameraLogic {
         }
     }
 
+    /**
+     * AVD 自己建立的虛擬螢幕（螢幕錄影 AVDScreenRecord、網頁錄影 AVDWebRecord）不是電視，
+     * 網頁錄影進行中也不能把鏡頭畫面放到那裡。
+     */
+    static boolean isOwnVirtualDisplay(String name) {
+        return name != null && name.startsWith("AVD");
+    }
+
     /** 手機是否橫拿（電視畫面會填滿）。 */
     static boolean isLandscape(int rotation) {
         return rotation == ROTATION_90 || rotation == ROTATION_270;

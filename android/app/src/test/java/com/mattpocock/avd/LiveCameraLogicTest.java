@@ -40,6 +40,15 @@ public class LiveCameraLogicTest {
     }
 
     @Test
+    public void skipsAvdOwnVirtualDisplays() {
+        assertTrue(isOwnVirtualDisplay("AVDWebRecord"));
+        assertTrue(isOwnVirtualDisplay("AVDScreenRecord"));
+        assertFalse(isOwnVirtualDisplay("Xiaomi TV"));
+        assertFalse(isOwnVirtualDisplay("Overlay #1"));
+        assertFalse(isOwnVirtualDisplay(null));
+    }
+
+    @Test
     public void landscapeDetection() {
         assertTrue(isLandscape(ROTATION_90));
         assertTrue(isLandscape(ROTATION_270));
