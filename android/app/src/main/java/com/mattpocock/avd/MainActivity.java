@@ -24,6 +24,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NfcPlugin.class);
         registerPlugin(TvCastPlugin.class);
         registerPlugin(ScreenRecordPlugin.class);
+        registerPlugin(LiveCameraPlugin.class);
         super.onCreate(savedInstanceState);
         handleIntent(getIntent());
     }

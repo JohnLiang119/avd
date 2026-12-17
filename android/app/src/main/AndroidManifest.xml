@@ -158,6 +158,17 @@
                 android:resource="@xml/car_bluetooth_auto_tap" />
         </service>
 
+        <!--
+            即時鏡頭（OpenSpec live-camera-tv）：鏡頭畫面以 Presentation 顯示在投屏（Miracast）連上的電視，可同時錄影。
+            固定直式：轉向重建 Activity 會中斷鏡頭與錄影（design.md D3）。
+        -->
+        <activity
+            android:name=".LiveCameraActivity"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false" />
+
         <!-- 開藍牙設定的透明中繼頁：先讓自動點選待命再開設定頁，不留在最近使用 -->
         <activity
             android:name=".CarBluetoothSettingsActivity"
@@ -189,6 +200,10 @@
         必須明示非必要，否則安裝器會依 NFC 權限推斷需要硬體而拒裝。
     -->
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <!-- 即時鏡頭：同一份 APK 也裝在沒有鏡頭的 Android TV，相機硬體標為非必要 -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -214,6 +229,8 @@
     <!-- 螢幕錄影可選擇錄麥克風（OpenSpec android-screen-record design.md D8）；執行期權限，開啟選項時才請求 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- 即時鏡頭（OpenSpec live-camera-tv）：執行期權限，進入即時鏡頭畫面時才請求 -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!--

@@ -124,6 +124,18 @@
             style="padding: 0 6px; flex-shrink: 0; font-size: 12px;"
             @click="openRecordings"
           >錄影檔</van-button>
+          <!--
+            Android：即時鏡頭（OpenSpec live-camera-tv）。手機鏡頭畫面即時顯示在以「投屏」（Miracast）連上的電視，
+            同時可錄影；錄影檔存進上面的錄影檔清單。
+          -->
+          <van-button
+            v-if="androidRec.supported"
+            size="mini"
+            title="即時鏡頭：手機鏡頭畫面即時顯示在投屏連上的電視，可同時錄影"
+            aria-label="即時鏡頭"
+            style="padding: 0 6px; flex-shrink: 0; font-size: 12px;"
+            @click="startLiveCamera"
+          >鏡頭</van-button>
           <van-button size="mini" native-type="submit" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.submit }}</van-button>
         </div>
       </van-form>
@@ -2436,6 +2448,7 @@ import { UpdateService, LATEST_RELEASE_URL, type LatestApk, type UpdateInfo, typ
 import { createStorage } from './composables/useStorage';
 import { useScreenRecorder } from './composables/useScreenRecorder';
 import { useAndroidScreenRecord } from './composables/useAndroidScreenRecord';
+import { openLiveCamera, liveCameraClosedMessage } from './services/liveCamera';
 import {
   RECORD_MAX_MINUTES_LIMIT,
   RECORD_DELAY_SECONDS_LIMIT,
@@ -4519,6 +4532,18 @@ const showRecordings = ref(false);
 const openRecordings = () => {
   showRecordings.value = true;
   void androidRec.loadRecordings();
+};
+
+/** 即時鏡頭：開啟原生畫面，關閉後若有新錄影檔就提示，清單開著時重新整理。 */
+const startLiveCamera = async () => {
+  try {
+    const result = await openLiveCamera();
+    const message = liveCameraClosedMessage(result);
+    if (message) showToast(message);
+    if (result.savedCount > 0 && showRecordings.value) void androidRec.loadRecordings();
+  } catch (e: any) {
+    reportError('即時鏡頭', e?.message || String(e));
+  }
 };
 const nfcStatus = ref<NfcStatus>({ supported: false, enabled: false });
 /** 目前顯示的卡號；純瞬時狀態，清除歷史不影響它（規格「清除歷史」的 MAY） */

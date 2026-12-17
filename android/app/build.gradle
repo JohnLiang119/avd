@@ -7,8 +7,8 @@ android {
         applicationId "com.mattpocock.avd"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 201
-        versionName "1.0.164"
+        versionCode 202
+        versionName "1.0.165"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -87,6 +87,17 @@ dependencies {
     // 目標是無 Content-Length 的 icecast 型 AAC 串流，MediaPlayer 對這類串流的
     // 起播延遲與斷線重連依廠牌而異，而早上六點沒有人在旁邊按重試。
     implementation 'androidx.media3:media3-exoplayer:1.11.1'
+
+    // 即時鏡頭（OpenSpec live-camera-tv design.md D2、D9）：CameraX 預覽＋錄影。
+    // camera-video 依賴 media3-muxer／container 1.9.0；顯式對齊到與 exoplayer 相同的 1.11.1。
+    def cameraxVersion = '1.7.0'
+    implementation "androidx.camera:camera-core:$cameraxVersion"
+    implementation "androidx.camera:camera-camera2:$cameraxVersion"
+    implementation "androidx.camera:camera-lifecycle:$cameraxVersion"
+    implementation "androidx.camera:camera-video:$cameraxVersion"
+    implementation "androidx.camera:camera-view:$cameraxVersion"
+    implementation 'androidx.media3:media3-muxer:1.11.1'
+    implementation 'androidx.media3:media3-container:1.11.1'
 }
 
 apply from: 'capacitor.build.gradle'
