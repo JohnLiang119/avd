@@ -99,11 +99,11 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap sync android
-      - name: Gradle 打包（assembleDebug，以 repo 內 release.keystore 簽章，與本機 all.ps1 相同）
+      - name: Gradle 單元測試與打包（testDebugUnitTest＋assembleDebug，以 repo 內 release.keystore 簽章，與本機 all.ps1 相同）
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
       - name: 依現行規則重新命名 APK
         shell: bash
         run: |

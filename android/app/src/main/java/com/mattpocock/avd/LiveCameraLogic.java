@@ -1,0 +1,124 @@
+package com.mattpocock.avd;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+
+/**
+ * 即時鏡頭（OpenSpec live-camera-tv）的純函式：方向換算、狀態文字、檔名。
+ *
+ * 不碰 Android 類別，方便 JVM 單元測試。旋轉值與 {@code android.view.Surface.ROTATION_*} 相同（0–3）。
+ */
+final class LiveCameraLogic {
+
+    static final int ROTATION_0 = 0;
+    static final int ROTATION_90 = 1;
+    static final int ROTATION_180 = 2;
+    static final int ROTATION_270 = 3;
+
+    /** {@code OrientationEventListener.ORIENTATION_UNKNOWN}：手機平放，無法判斷方向。 */
+    static final int ORIENTATION_UNKNOWN = -1;
+
+    /** 換方向前要多轉過 45° 邊界的角度，避免拿在邊界附近時畫面來回翻轉。 */
+    static final int HYSTERESIS_DEGREES = 10;
+
+    static final String NO_DISPLAY_STATUS = "電視：未連線";
+    static final String NO_DISPLAY_HINT = "請先從控制中心按「投屏」連上 Android TV";
+    static final String TV_LOST_WHILE_RECORDING = "電視已中斷，錄影繼續";
+
+    private LiveCameraLogic() {}
+
+    /**
+     * 方向感測器角度（0＝手機直立、順時針增加）換成鏡頭的 targetRotation。
+     *
+     * 與 CameraX 文件的對應相同：手機向右轉 90°（角度約 90）時，螢幕座標相對世界是 ROTATION_270。
+     * 平放（未知）時沿用 previous；靠近 45° 邊界時需多轉 {@link #HYSTERESIS_DEGREES} 才換。
+     */
+    static int rotationForOrientation(int degrees, int previous) {
+        if (degrees == ORIENTATION_UNKNOWN) return previous;
+        int d = ((degrees % 360) + 360) % 360;
+        int candidate = bucket(d);
+        if (candidate == previous) return previous;
+        if (previous >= ROTATION_0 && previous <= ROTATION_270) {
+            int center = centerDegrees(previous);
+            int diff = Math.abs(d - center);
+            if (diff > 180) diff = 360 - diff;
+            if (diff < 45 + HYSTERESIS_DEGREES) return previous;
+        }
+        return candidate;
+    }
+
+    private static int bucket(int d) {
+        if (d >= 45 && d < 135) return ROTATION_270;
+        if (d >= 135 && d < 225) return ROTATION_180;
+        if (d >= 225 && d < 315) return ROTATION_90;
+        return ROTATION_0;
+    }
+
+    /** 某個 targetRotation 對應的感測器角度中心。 */
+    private static int centerDegrees(int rotation) {
+        switch (rotation) {
+            case ROTATION_270: return 90;
+            case ROTATION_180: return 180;
+            case ROTATION_90: return 270;
+            default: return 0;
+        }
+    }
+
+    /** 手機是否橫拿（電視畫面會填滿）。 */
+    static boolean isLandscape(int rotation) {
+        return rotation == ROTATION_90 || rotation == ROTATION_270;
+    }
+
+    /** 連線狀態列，例如「電視：Xiaomi TV 1920×1080」。 */
+    static String describeDisplay(String name, int width, int height) {
+        String n = name == null ? "" : name.trim();
+        if (n.isEmpty()) n = "外接螢幕";
+        if (width <= 0 || height <= 0) return "電視：" + n;
+        return "電視：" + n + " " + width + "×" + height;
+    }
+
+    /** 錄影檔名；以 AVD 開頭，既有錄影檔清單才會列出（RecordingLibrary）。 */
+    static String fileName(Date date, TimeZone zone) {
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US);
+        fmt.setTimeZone(zone);
+        return "AVD鏡頭_" + fmt.format(date) + ".mp4";
+    }
+
+    /** 錄影計時：未滿一小時為 mm:ss，否則 h:mm:ss。 */
+    static String formatElapsed(long millis) {
+        long s = Math.max(0, millis) / 1000;
+        long h = s / 3600, m = (s % 3600) / 60, sec = s % 60;
+        if (h > 0) return String.format(Locale.US, "%d:%02d:%02d", h, m, sec);
+        return String.format(Locale.US, "%02d:%02d", m, sec);
+    }
+
+    /**
+     * 錄影結束時檔案是否可用（CameraX {@code VideoRecordEvent.Finalize} 的錯誤碼）。
+     * 達到大小／時長上限、空間不足、鏡頭停止送畫面時，已錄的部分仍會存成可播放的檔案。
+     */
+    static boolean isSaved(int error) {
+        switch (error) {
+            case 0: // ERROR_NONE
+            case 2: // ERROR_FILE_SIZE_LIMIT_REACHED
+            case 3: // ERROR_INSUFFICIENT_STORAGE
+            case 4: // ERROR_SOURCE_INACTIVE
+            case 9: // ERROR_DURATION_LIMIT_REACHED
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** 錄影結束的訊息。 */
+    static String finishMessage(int error, String fileName) {
+        if (isSaved(error)) {
+            String base = "已存檔：Movies/AVD/" + fileName;
+            if (error == 3) return base + "（儲存空間不足，已提前停止）";
+            return base;
+        }
+        if (error == 8) return "錄影太短或沒有錄到畫面，未存檔";
+        return "錄影失敗（錯誤碼 " + error + "），未存檔";
+    }
+}
