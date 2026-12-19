@@ -15,5 +15,5 @@
 ## 4. 發布流程
 
 - [x] 4.1 本機：`testDebugUnitTest`、`assembleDebug`、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 4.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 AVD APK、接收端 APK、MSI。
+- [x] 4.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 AVD APK、接收端 APK、MSI。
 - [ ] 4.3 實機：電視 log 的解碼器與統計；手機切 4K 後狀態列與電視 fps_out、延遲。
