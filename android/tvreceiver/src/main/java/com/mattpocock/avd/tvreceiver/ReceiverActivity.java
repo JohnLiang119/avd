@@ -6,9 +6,11 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.Surface;
@@ -30,8 +32,8 @@ import java.util.Collections;
 /**
  * 電視上的全螢幕畫面（OpenSpec live-camera-hotspot）。
  *
- * 有手機連線時只顯示鏡頭畫面（錄影中右上角小紅點）；手機結束或斷線時關閉，電視回到原本的畫面。
- * 從應用程式清單直接開啟、尚未連線時顯示等待畫面與這台電視的位址。
+ * 有手機連線時只顯示鏡頭畫面（錄影中左上角小紅點；右上角留給記憶體浮窗）；手機結束或斷線時關閉，電視回到原本的畫面。
+ * 從應用程式清單直接開啟、尚未連線時顯示等待畫面與這台電視的位址；記憶體浮窗未授權時另顯示授權指令。
  */
 public class ReceiverActivity extends Activity implements ReceiverSession.Listener {
 
@@ -42,6 +44,7 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     private TextureView textureView;
     private LinearLayout waiting;
     private TextView waitingStatus;
+    private TextView overlayHint;
     private View dot;
 
     private Surface surface;
@@ -66,7 +69,14 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     @Override
     protected void onResume() {
         super.onResume();
+        updateOverlayHint();
         bindSession();
+    }
+
+    /** 記憶體浮窗未授權時顯示 adb 指令（電視沒有「顯示在其他應用程式上層」設定頁；tv-memory-monitor D6）。 */
+    private void updateOverlayHint() {
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this);
+        overlayHint.setVisibility(granted ? View.GONE : View.VISIBLE);
     }
 
     @Override
@@ -132,6 +142,10 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
         waiting.addView(text("解碼器：" + (dec.name.isEmpty() ? "找不到硬體解碼器" : dec.name)
                 + (dec.maxDecode.isEmpty() ? "" : "，最大 " + dec.maxDecode), 18, 0xFF94A3B8));
         waiting.addView(text("按返回鍵離開；之後在背景待命，手機一連就會自動開啟", 18, 0xFF64748B));
+        overlayHint = text("記憶體浮窗未授權，請執行：\nadb shell appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow",
+                18, 0xFFFCA5A5);
+        overlayHint.setVisibility(View.GONE);
+        waiting.addView(overlayHint);
         root.addView(waiting, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -141,7 +155,8 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
         circle.setColor(0xFFEF4444);
         dot.setBackground(circle);
         dot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP | Gravity.END);
+        // 右上角是記憶體浮窗的位置，錄影紅點放左上角以免重疊（tv-memory-monitor D5）
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP | Gravity.START);
         lp.setMargins(dp(24), dp(24), dp(24), dp(24));
         root.addView(dot, lp);
         return root;

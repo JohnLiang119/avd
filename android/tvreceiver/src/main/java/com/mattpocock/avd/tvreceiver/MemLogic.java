@@ -1,0 +1,509 @@
+package com.mattpocock.avd.tvreceiver;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 電視記憶體監控的純邏輯（OpenSpec tv-memory-monitor）：門檻、遲滯、/proc/meminfo 與 dumpsys 解析、JSON。
+ *
+ * 不引用 android.*，以 JUnit 測試。執行緒與畫面在 {@link MemMonitor}、{@link MemOverlay}。
+ */
+final class MemLogic {
+
+    private MemLogic() {}
+
+    /** 8765 埠查詢記憶體的開頭標記（design.md D9），與 AVDCAM01 一樣 8 位元組，共用同一個 ServerSocket。 */
+    static final byte[] MAGIC = "AVDMEM01".getBytes(StandardCharsets.US_ASCII);
+
+    // ---- 狀態分級（design.md D4；門檻之後好調）----
+
+    static final int GREEN = 0;
+    static final int YELLOW = 1;
+    static final int RED = 2;
+
+    /** MemAvailable 低於此值為黃。 */
+    static final int YELLOW_BELOW_MB = 500;
+    /** MemAvailable 低於此值為紅。 */
+    static final int RED_BELOW_MB = 300;
+    /** 好轉時要比門檻多這麼多才切回。 */
+    static final int RECOVER_MARGIN_MB = 30;
+    /** 目前狀態至少維持這麼久才能好轉。 */
+    static final long MIN_HOLD_MS = 10_000;
+
+    // ---- 輪詢（D3）----
+
+    static final long POLL_NORMAL_MS = 5_000;
+    static final long POLL_STREAMING_MS = 10_000;
+    static final long POLL_SCREEN_OFF_MS = 30_000;
+
+    // ---- 前幾名（D7）----
+
+    static final long TOP_MIN_INTERVAL_MS = 30_000;
+    static final long TOP_TIMEOUT_MS = 10_000;
+    static final long TOP_RETRY_AFTER_FAILURE_MS = 10 * 60_000;
+    /** 前幾名超過這麼久就不再顯示在浮窗上（JSON 照給並附 topAge）。 */
+    static final long TOP_SHOW_MAX_AGE_MS = 5 * 60_000;
+    static final int TOP_COUNT = 3;
+    static final int OVERLAY_TOP_COUNT = 2;
+    static final int LABEL_MAX_CHARS = 8;
+
+    // ---- 浮窗（D5、D6）----
+
+    static final int OVERLAY_INSET_DP = 24;
+    static final long SHIFT_INTERVAL_MS = 10 * 60_000;
+    static final long OVERLAY_RETRY_MS = 60_000;
+    /** 防燒屏的位移順序（dp），都在 ±4 dp 內。 */
+    private static final int[][] SHIFTS = {
+            {0, 0}, {4, 0}, {4, 4}, {0, 4}, {-4, 4}, {-4, 0}, {-4, -4}, {0, -4}, {4, -4},
+    };
+
+    // ---- 紀錄（D8）----
+
+    static final int HISTORY_CAPACITY = 1500;
+    static final int HISTORY_REPLY_MINUTES = 60;
+
+    static String levelName(int level) {
+        switch (level) {
+            case GREEN:
+                return "green";
+            case YELLOW:
+                return "yellow";
+            case RED:
+                return "red";
+            default:
+                return "unknown";
+        }
+    }
+
+    /** 只看門檻、不含遲滯的等級。 */
+    static int rawLevel(long availMb) {
+        if (availMb < RED_BELOW_MB) return RED;
+        if (availMb < YELLOW_BELOW_MB) return YELLOW;
+        return GREEN;
+    }
+
+    /**
+     * 遲滯（D4）：第一筆直接定級；變差立即切換；好轉以「可用量 − RECOVER_MARGIN_MB」定級，
+     * 比目前好且目前狀態已維持 MIN_HOLD_MS 才切換（可一次跳到該級）。
+     */
+    static final class LevelTracker {
+        private int level = -1;
+        private long sinceMs;
+
+        int level() {
+            return level;
+        }
+
+        int update(long availMb, long nowMs) {
+            int raw = rawLevel(availMb);
+            if (level < 0 || raw > level) {
+                level = raw;
+                sinceMs = nowMs;
+            } else if (raw < level && nowMs - sinceMs >= MIN_HOLD_MS) {
+                int recovered = rawLevel(availMb - RECOVER_MARGIN_MB);
+                if (recovered < level) {
+                    level = recovered;
+                    sinceMs = nowMs;
+                }
+            }
+            return level;
+        }
+    }
+
+    static long pollInterval(boolean screenOffOrDreaming, boolean streaming) {
+        if (screenOffOrDreaming) return POLL_SCREEN_OFF_MS;
+        if (streaming) return POLL_STREAMING_MS;
+        return POLL_NORMAL_MS;
+    }
+
+    static int shiftCount() {
+        return SHIFTS.length;
+    }
+
+    static int shiftDx(int index) {
+        return SHIFTS[shiftSlot(index)][0];
+    }
+
+    static int shiftDy(int index) {
+        return SHIFTS[shiftSlot(index)][1];
+    }
+
+    private static int shiftSlot(int index) {
+        return (index % SHIFTS.length + SHIFTS.length) % SHIFTS.length;
+    }
+
+    // ---- /proc/meminfo（D2）----
+
+    static final int MEM_TOTAL = 0;
+    static final int MEM_AVAILABLE = 1;
+    static final int SWAP_TOTAL = 2;
+    static final int SWAP_FREE = 3;
+    private static final byte[][] MEMINFO_KEYS = {
+            ascii("MemTotal:"), ascii("MemAvailable:"), ascii("SwapTotal:"), ascii("SwapFree:"),
+    };
+
+    private static byte[] ascii(String s) {
+        return s.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /**
+     * 解析 /proc/meminfo 內容（buf 的前 len 位元組），把 MemTotal、MemAvailable、SwapTotal、SwapFree（kB）
+     * 依序寫進 out[0..3]，找不到的為 -1；回傳找到幾個。不配置任何物件。
+     */
+    static int parseMeminfo(byte[] buf, int len, long[] out) {
+        for (int k = 0; k < MEMINFO_KEYS.length; k++) out[k] = -1;
+        int found = 0;
+        int start = 0;
+        len = Math.min(len, buf.length);
+        while (start < len && found < MEMINFO_KEYS.length) {
+            int end = start;
+            while (end < len && buf[end] != '\n') end++;
+            for (int k = 0; k < MEMINFO_KEYS.length; k++) {
+                byte[] key = MEMINFO_KEYS[k];
+                if (out[k] < 0 && startsWith(buf, start, end, key)) {
+                    long v = parseDigits(buf, start + key.length, end);
+                    if (v >= 0) {
+                        out[k] = v;
+                        found++;
+                    }
+                    break;
+                }
+            }
+            start = end + 1;
+        }
+        return found;
+    }
+
+    private static boolean startsWith(byte[] buf, int from, int to, byte[] key) {
+        if (to - from < key.length) return false;
+        for (int i = 0; i < key.length; i++) {
+            if (buf[from + i] != key[i]) return false;
+        }
+        return true;
+    }
+
+    /** 略過前導空白後讀連續數字；沒有數字回傳 -1。 */
+    private static long parseDigits(byte[] buf, int from, int to) {
+        int i = from;
+        while (i < to && (buf[i] == ' ' || buf[i] == '\t')) i++;
+        long v = 0;
+        boolean any = false;
+        while (i < to && buf[i] >= '0' && buf[i] <= '9') {
+            v = v * 10 + (buf[i] - '0');
+            any = true;
+            i++;
+        }
+        return any ? v : -1;
+    }
+
+    // ---- dumpsys meminfo「Total PSS by process」（D7）----
+
+    static final class TopEntry {
+        final String name;
+        final int mb;
+
+        TopEntry(String name, int mb) {
+            this.name = name;
+            this.mb = mb;
+        }
+    }
+
+    static final class TopResult {
+        final List<TopEntry> entries = new ArrayList<>();
+        /** 輸出含「Permission Denial」（沒有 DUMP 或 PACKAGE_USAGE_STATS）。 */
+        boolean denied;
+        String denialLine;
+        /** 「Can't find service」：一般 App 被 SELinux 擋住、找不到該服務（meminfo 屬 system_api_service）。 */
+        boolean serviceMissing;
+        boolean foundSection;
+    }
+
+    /** 檢查權限與服務錯誤；回傳 true 表示 r 已標記錯誤、應停止解析。 */
+    private static boolean checkError(String line, TopResult r) {
+        if (line.contains("Permission Denial")) {
+            r.denied = true;
+            r.denialLine = line.trim();
+            return true;
+        }
+        if (line.contains("Can't find service")) {
+            r.serviceMissing = true;
+            r.denialLine = line.trim();
+            return true;
+        }
+        return false;
+    }
+
+    private static final String TOP_HEADER = "Total PSS by process";
+    /** 段落內最多讀幾行（避免異常輸出讀不完）。 */
+    private static final int TOP_MAX_SECTION_LINES = 1000;
+
+    /**
+     * 讀到「Total PSS by process:」段落結束為止，取前 max 名使用者可處理的程序（略過 system_server 與原生程序）。
+     * dumpsys 已依 PSS 由大到小排序。
+     */
+    static TopResult parseTopPss(BufferedReader reader, int max) throws IOException {
+        TopResult r = new TopResult();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (checkError(line, r)) return r;
+            if (line.trim().startsWith(TOP_HEADER)) {
+                r.foundSection = true;
+                break;
+            }
+        }
+        if (!r.foundSection) return r;
+        int lines = 0;
+        while ((line = reader.readLine()) != null && lines++ < TOP_MAX_SECTION_LINES) {
+            String t = line.trim();
+            if (t.isEmpty()) break;
+            TopEntry e = parseTopLine(t);
+            if (e == null || !isUserProcess(e.name)) continue;
+            r.entries.add(e);
+            if (r.entries.size() >= max) break;
+        }
+        return r;
+    }
+
+    // ---- dumpsys activity oom 的 lastPss（D7 備援）----
+
+    /** 「    Proc # 0: fore   T /A/TOP  LCM  t: 0 4567:com.hgtv.star/u0a50 (top-activity)」，取程序名稱。 */
+    private static final Pattern OOM_PROC = Pattern.compile("^\\s*\\S+ #\\s*\\d+:.*\\s\\d+:([^\\s/]+)/\\S+");
+    private static final String LAST_PSS = "lastPss=";
+    private static final int OOM_MAX_LINES = 20_000;
+
+    /**
+     * meminfo 服務不能用時的備援：讀 `dumpsys activity oom`，每個程序標題列之後的「lastPss=118MB」
+     * 是系統定期量測的 PSS（不會觸發重新量測，所以很省，但可能是幾分鐘前的值）。
+     * 依 PSS 由大到小取前 max 名使用者可處理的程序。
+     */
+    static TopResult parseTopOom(BufferedReader reader, int max) throws IOException {
+        TopResult r = new TopResult();
+        List<TopEntry> all = new ArrayList<>();
+        String current = null;
+        String line;
+        int lines = 0;
+        while ((line = reader.readLine()) != null && lines++ < OOM_MAX_LINES) {
+            if (checkError(line, r)) return r;
+            Matcher m = OOM_PROC.matcher(line);
+            if (m.find()) {
+                current = m.group(1);
+                r.foundSection = true;
+                continue;
+            }
+            int i = line.indexOf(LAST_PSS);
+            if (i >= 0 && current != null) {
+                long kb = parseSizeKb(line, i + LAST_PSS.length());
+                if (kb >= 0 && isUserProcess(current)) all.add(new TopEntry(current, (int) Math.min(Integer.MAX_VALUE, kb / 1024)));
+                current = null;
+            }
+        }
+        Collections.sort(all, (a, b) -> Integer.compare(b.mb, a.mb)); // 穩定排序：同 MB 依原順序
+        for (int i = 0; i < all.size() && i < max; i++) r.entries.add(all.get(i));
+        return r;
+    }
+
+    /** 「118MB」「1.2GB」「850KB」「0.00」（DebugUtils.printSizeValue 的格式，小數點可能是 , ）→ kB；看不懂回傳 -1。 */
+    static long parseSizeKb(String s, int from) {
+        int i = from, n = s.length();
+        StringBuilder num = new StringBuilder();
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') {
+                num.append(c);
+            } else if (c == '.' || c == ',') {
+                num.append('.');
+            } else {
+                break;
+            }
+            i++;
+        }
+        if (num.length() == 0) return -1;
+        double v;
+        try {
+            v = Double.parseDouble(num.toString());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+        int j = i;
+        while (j < n && Character.isLetter(s.charAt(j))) j++;
+        switch (s.substring(i, j).toUpperCase(Locale.ROOT)) {
+            case "":
+            case "B":
+                return Math.round(v / 1024);
+            case "K":
+            case "KB":
+                return Math.round(v);
+            case "M":
+            case "MB":
+                return Math.round(v * 1024);
+            case "G":
+            case "GB":
+                return Math.round(v * 1024 * 1024);
+            default:
+                return -1;
+        }
+    }
+
+    /** 「118,123K: com.hgtv.star (pid 1234 / activities)」→ (com.hgtv.star, 115)；格式不符回傳 null。 */
+    static TopEntry parseTopLine(String t) {
+        int k = t.indexOf("K: ");
+        if (k <= 0) return null;
+        long kb = 0;
+        boolean any = false;
+        for (int i = 0; i < k; i++) {
+            char c = t.charAt(i);
+            if (c >= '0' && c <= '9') {
+                kb = kb * 10 + (c - '0');
+                any = true;
+            } else if (c != ',' && c != '.' && c != ' ' && c != '\u00a0' && c != '\u202f' && c != '\'') {
+                return null; // 千分位符號依語系可能是 , . 空白 '
+            }
+        }
+        if (!any) return null;
+        String rest = t.substring(k + 3);
+        int p = rest.indexOf(" (pid ");
+        String name = (p >= 0 ? rest.substring(0, p) : rest).trim();
+        if (name.isEmpty()) return null;
+        return new TopEntry(name, (int) Math.min(Integer.MAX_VALUE, kb / 1024));
+    }
+
+    /** 使用者看得懂、能處理的程序：略過 system（system_server）與原生程序（名稱以 / 開頭或不含 .）。 */
+    static boolean isUserProcess(String name) {
+        return name != null && !name.startsWith("/") && name.indexOf('.') > 0;
+    }
+
+    /** 「com.netflix.ninja:service」→「com.netflix.ninja」。 */
+    static String packageOf(String processName) {
+        int c = processName.indexOf(':');
+        return c > 0 ? processName.substring(0, c) : processName;
+    }
+
+    /** 浮窗用的短名稱：App 名稱（無或等於套件名時用套件名最後一段），最多 LABEL_MAX_CHARS 個字。 */
+    static String shortLabel(String label, String pkg) {
+        String s = label == null ? "" : label.replaceAll("\\s+", " ").trim();
+        if (s.isEmpty() || s.equals(pkg)) {
+            int dot = pkg.lastIndexOf('.');
+            s = dot >= 0 && dot < pkg.length() - 1 ? pkg.substring(dot + 1) : pkg;
+        }
+        int cps = s.codePointCount(0, s.length());
+        if (cps > LABEL_MAX_CHARS) s = s.substring(0, s.offsetByCodePoints(0, LABEL_MAX_CHARS)).trim();
+        return s;
+    }
+
+    /** 「HGTV 118M　Netflix 115M」（全形空白分隔），最多 count 名；沒有資料回傳 null。 */
+    static String topLine(String[] labels, int[] mb, int count) {
+        int n = Math.min(count, Math.min(labels.length, mb.length));
+        if (n <= 0) return null;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) sb.append('\u3000');
+            sb.append(labels[i]).append(' ').append(mb[i]).append('M');
+        }
+        return sb.toString();
+    }
+
+    static String availLine(int availMb) {
+        return "可用 " + availMb + "M";
+    }
+
+    // ---- AVDMEM01 的 JSON（D9）----
+
+    /** 回應 AVDMEM01 的一份快照；數值單位 MB，時間為 Unix 秒。 */
+    static final class Status {
+        int availMb = -1;
+        int totalMb = -1;
+        int swapTotalMb;
+        int swapUsedMb;
+        int level = -1;
+        boolean lowMemory;
+        int thresholdMb = -1;
+        String[] topNames = new String[0];
+        int[] topMb = new int[0];
+        long topAgeSec = -1;
+        String topStatus = "notRun";
+        /** "meminfo" 或 "oom"（dumpsys activity oom 的 lastPss）；沒有資料時為 null。 */
+        String topSource;
+        int pollSec;
+        boolean overlay;
+        boolean dump;
+        long tsSec;
+    }
+
+    static String toJson(Status s, MemHistory history, long nowWallMs) {
+        StringBuilder sb = new StringBuilder(2048);
+        sb.append("{\"avail\":").append(s.availMb)
+                .append(",\"total\":").append(s.totalMb)
+                .append(",\"swapTotal\":").append(s.swapTotalMb)
+                .append(",\"swapUsed\":").append(s.swapUsedMb)
+                .append(",\"state\":");
+        appendString(sb, levelName(s.level));
+        sb.append(",\"lowMemory\":").append(s.lowMemory)
+                .append(",\"threshold\":").append(s.thresholdMb)
+                .append(",\"top\":[");
+        int n = Math.min(s.topNames.length, s.topMb.length);
+        for (int i = 0; i < n; i++) {
+            if (i > 0) sb.append(',');
+            sb.append('[');
+            appendString(sb, s.topNames[i]);
+            sb.append(',').append(s.topMb[i]).append(']');
+        }
+        sb.append("],\"topAge\":").append(s.topAgeSec)
+                .append(",\"topStatus\":");
+        appendString(sb, s.topStatus);
+        sb.append(",\"topSource\":");
+        appendString(sb, s.topSource);
+        sb.append(",\"poll\":").append(s.pollSec)
+                .append(",\"overlay\":").append(s.overlay)
+                .append(",\"dump\":").append(s.dump)
+                .append(",\"ts\":").append(s.tsSec)
+                .append(",\"history\":");
+        if (history != null) {
+            history.appendRecentJson(sb, nowWallMs, HISTORY_REPLY_MINUTES);
+        } else {
+            sb.append("[]");
+        }
+        return sb.append('}').toString();
+    }
+
+    static void appendString(StringBuilder sb, String v) {
+        if (v == null) {
+            sb.append("null");
+            return;
+        }
+        sb.append('"');
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            switch (c) {
+                case '"':
+                    sb.append("\\\"");
+                    break;
+                case '\\':
+                    sb.append("\\\\");
+                    break;
+                case '\n':
+                    sb.append("\\n");
+                    break;
+                case '\r':
+                    sb.append("\\r");
+                    break;
+                case '\t':
+                    sb.append("\\t");
+                    break;
+                default:
+                    if (c < 0x20 || c == '\u2028' || c == '\u2029') {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        sb.append('"');
+    }
+}
