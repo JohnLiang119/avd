@@ -10,5 +10,5 @@
 ## 3. 發布流程
 
 - [x] 3.1 本機：`testDebugUnitTest`、`assembleDebug`、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 AVD APK、接收端 APK、MSI。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 AVD APK、接收端 APK、MSI。
 - [ ] 3.3 實機：4K 錄影檔解析度；4K 錄影＋送電視；微距按鈕顯示的鏡頭清單與近拍效果。
