@@ -44,6 +44,7 @@ import androidx.camera.core.CameraSelector;
 import androidx.camera.core.Preview;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.ExperimentalPersistentRecording;
 import androidx.camera.video.FallbackStrategy;
@@ -95,6 +96,8 @@ public class LiveCameraActivity extends AppCompatActivity {
     private Button permissionButton;
     private Button recordButton;
     private Button switchButton;
+    /** 經熱點送電視的畫質 1080p／4K（live-camera-4k）；只在接收端能解 4K 時顯示。 */
+    private Button qualityButton;
     private Button closeButton;
 
     private DisplayManager displayManager;
@@ -124,6 +127,12 @@ public class LiveCameraActivity extends AppCompatActivity {
     private Preview.SurfaceProvider linkProvider;
     /** 目前接在 Preview 上的 SurfaceProvider；相同就不重設，避免畫面重新開始。 */
     private Preview.SurfaceProvider currentProvider;
+    /** 使用者選了 4K（預設 1080p，每次開啟都從 1080p 開始）。 */
+    private boolean want4k;
+    /** 剛切到 4K、等鏡頭回報實際尺寸以確認是否真的是 4K。 */
+    private boolean checking4k;
+    /** 最近一秒實際送出的影格數。 */
+    private int sendFps;
     /** onStart～onStop 之間；只有畫面在前景時才把鏡頭畫面放到電視。 */
     private boolean started;
 
@@ -167,8 +176,37 @@ public class LiveCameraActivity extends AppCompatActivity {
 
             @Override
             public void onLinkDisconnected(String reason) {
+                sendFps = 0;
                 if (presentation == null) onTvLost();
                 refreshDisplay();
+                if (want4k && recording == null && !stopping) setQuality(false); // 沒有電視時回到預設 1080p
+            }
+
+            @Override
+            public void onStreamSize(int width, int height) {
+                if (!checking4k) return;
+                checking4k = false;
+                if (want4k && !LiveCameraLogic.isUhd(width, height)) {
+                    Log.w(TAG, "要求 4K，鏡頭只給 " + width + "x" + height + "，退回 1080p");
+                    fallBackTo1080p();
+                } else {
+                    updateStatusLine();
+                }
+            }
+
+            @Override
+            public void onEncoderFailed(int width, int height) {
+                if (want4k) {
+                    fallBackTo1080p();
+                } else {
+                    showHint("無法建立 " + width + "×" + height + " 的編碼器，電視收不到畫面");
+                }
+            }
+
+            @Override
+            public void onSendRate(int fps) {
+                sendFps = fps;
+                updateStatusLine();
             }
         });
         link.setHintHost(getIntent().getStringExtra(EXTRA_TV_HOST));
@@ -301,9 +339,12 @@ public class LiveCameraActivity extends AppCompatActivity {
         recordButton.setOnClickListener(v -> toggleRecording());
         switchButton = button("切換鏡頭");
         switchButton.setOnClickListener(v -> switchCamera());
+        qualityButton = button("1080p");
+        qualityButton.setOnClickListener(v -> toggleQuality());
+        qualityButton.setVisibility(View.GONE);
         closeButton = button("結束");
         closeButton.setOnClickListener(v -> requestClose());
-        for (Button b : new Button[]{recordButton, switchButton, closeButton}) {
+        for (Button b : new Button[]{recordButton, switchButton, qualityButton, closeButton}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMargins(dp(6), 0, dp(6), 0);
             bottom.addView(b, lp);
@@ -350,6 +391,11 @@ public class LiveCameraActivity extends AppCompatActivity {
         closeButton.setEnabled(!stopping || !finishAfterSave);
         if (presentation != null) presentation.setRecording(active && !stopping);
         if (link != null) link.setRecording(active && !stopping);
+        // 1080p／4K：只在經熱點送到能解 4K 的接收端時顯示；換畫質要重新綁定鏡頭，錄影中停用
+        boolean show4k = presentation == null && link != null && link.tvSupports4k();
+        qualityButton.setVisibility(show4k ? View.VISIBLE : View.GONE);
+        qualityButton.setText(want4k ? "4K" : "1080p");
+        qualityButton.setEnabled(cameraReady && !active && !stopping);
         timerLine.setVisibility(active ? View.VISIBLE : View.GONE);
     }
 
@@ -416,12 +462,7 @@ public class LiveCameraActivity extends AppCompatActivity {
     }
 
     private void buildUseCases() {
-        ResolutionSelector sixteenNine = new ResolutionSelector.Builder()
-                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-                .build();
-        preview = new Preview.Builder()
-                .setResolutionSelector(sixteenNine)
-                .build();
+        preview = buildPreview();
         recorder = new Recorder.Builder()
                 .setQualitySelector(QualitySelector.from(Quality.FHD,
                         FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)))
@@ -429,6 +470,56 @@ public class LiveCameraActivity extends AppCompatActivity {
                 .build();
         videoCapture = new VideoCapture.Builder<>(recorder).build();
         applyRotation();
+    }
+
+    /**
+     * 預覽（也是送電視的畫面）明確指定解析度（live-camera-4k D1）：預設 1920x1080，4K 時 3840x2160。
+     * CameraX 1.7 的 Preview 預設取最高可用解析度，不指定的話不一定是 1080p。錄影檔不受影響，維持 1080p。
+     */
+    private Preview buildPreview() {
+        ResolutionStrategy strategy = want4k
+                ? new ResolutionStrategy(new android.util.Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER)
+                : new ResolutionStrategy(new android.util.Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER);
+        ResolutionSelector selector = new ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(strategy)
+                .build();
+        return new Preview.Builder()
+                .setResolutionSelector(selector)
+                .build();
+    }
+
+    private void toggleQuality() {
+        if (recording != null || stopping) return;
+        if (!want4k && !HotspotCameraLink.canEncode(3840, 2160, 30)) {
+            showHint(LiveCameraLogic.NO_4K_HINT);
+            return;
+        }
+        setQuality(!want4k);
+    }
+
+    /** 換畫質：重建預覽並重新綁定鏡頭（錄影中不換）。 */
+    private void setQuality(boolean uhd) {
+        if (recording != null || stopping || want4k == uhd) return;
+        want4k = uhd;
+        checking4k = uhd;
+        if (!uhd) {
+            CharSequence hint = hintLine.getText();
+            if (!LiveCameraLogic.NO_4K_HINT.contentEquals(hint)) showHint("");
+        }
+        if (preview != null) {
+            preview.setSurfaceProvider(null);
+            preview = buildPreview();
+            currentProvider = null;
+            bindCamera();
+        }
+        updateButtons();
+    }
+
+    private void fallBackTo1080p() {
+        checking4k = false;
+        setQuality(false);
+        showHint(LiveCameraLogic.NO_4K_HINT);
     }
 
     private void bindCamera() {
@@ -542,7 +633,7 @@ public class LiveCameraActivity extends AppCompatActivity {
                 d.getRealSize(size);
                 statusLine.setText(LiveCameraLogic.describeDisplay(d.getName(), size.x, size.y));
             } else {
-                statusLine.setText(LiveCameraLogic.describeLink(link.tvName(), link.tvWidth(), link.tvHeight()));
+                updateStatusLine();
             }
             CharSequence hint = hintLine.getText();
             if (LiveCameraLogic.NO_DISPLAY_HINT.contentEquals(hint)
@@ -554,6 +645,16 @@ public class LiveCameraActivity extends AppCompatActivity {
             if (hintLine.getText().length() == 0) showHint(LiveCameraLogic.NO_DISPLAY_HINT);
         }
         attachPreview();
+        updateStatusLine();
+        updateButtons();
+    }
+
+    /** 經熱點時的狀態列：實際送出的尺寸與每秒影格數（live-camera-4k D6）。 */
+    private void updateStatusLine() {
+        if (presentation != null || link == null || !link.isConnected()) return;
+        android.util.Size size = currentProvider == linkProvider ? link.encodeSize() : null;
+        statusLine.setText(LiveCameraLogic.describeLink(link.tvName(),
+                size == null ? 0 : size.getWidth(), size == null ? 0 : size.getHeight(), sendFps));
     }
 
     private void showPresentation(Display display) {

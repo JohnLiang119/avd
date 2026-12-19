@@ -71,6 +71,69 @@ public class CamStreamTest {
         assertEquals(1234567890123L, f.ptsUs);
         assertArrayEquals(new byte[]{8, 7, 6}, f.data);
         assertFalse(CamStream.decodeFrame(CamStream.encodeFrame(false, -1, data, 0, 0)).keyFrame);
+        assertEquals(CamStream.NO_TIME, f.sendTimeMs);
+        assertEquals(9 + 3, payload.length); // proto 1 格式不變，1.0.166 接收端看得懂
+    }
+
+    @Test
+    public void frameWithSendTime() throws Exception {
+        byte[] data = {1, 2, 3, 4};
+        byte[] payload = CamStream.encodeFrame(false, 42L, 1797494709123L, data, 0, 4);
+        assertEquals(17 + 4, payload.length);
+        CamStream.Frame f = CamStream.decodeFrame(payload);
+        assertFalse(f.keyFrame);
+        assertEquals(42L, f.ptsUs);
+        assertEquals(1797494709123L, f.sendTimeMs);
+        assertArrayEquals(data, f.data);
+        CamStream.Frame k = CamStream.decodeFrame(CamStream.encodeFrame(true, 7L, 5L, data, 0, 0));
+        assertTrue(k.keyFrame);
+        assertEquals(5L, k.sendTimeMs);
+        assertEquals(0, k.data.length);
+    }
+
+    @Test
+    public void stampSendTimeOnlyWhenReserved() throws Exception {
+        byte[] data = {1, 2};
+        byte[] withTime = CamStream.encodeFrame(true, 1L, 0L, data, 0, 2);
+        CamStream.stampSendTime(withTime, 99L);
+        assertEquals(99L, CamStream.decodeFrame(withTime).sendTimeMs);
+        assertArrayEquals(data, CamStream.decodeFrame(withTime).data);
+        byte[] without = CamStream.encodeFrame(true, 1L, data, 0, 2);
+        byte[] copy = without.clone();
+        CamStream.stampSendTime(without, 99L);
+        assertArrayEquals(copy, without);
+    }
+
+    @Test(expected = java.io.IOException.class)
+    public void frameWithSendTimeTooShort() throws Exception {
+        CamStream.decodeFrame(new byte[]{CamStream.FLAG_SEND_TIME, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+    }
+
+    @Test
+    public void parseSizeAndFits() {
+        assertArrayEquals(new int[]{3840, 2160}, CamStream.parseSize("3840x2160"));
+        assertArrayEquals(new int[]{1920, 1080}, CamStream.parseSize(" 1920×1080 "));
+        assertArrayEquals(new int[]{4096, 2160}, CamStream.parseSize("4096X2160"));
+        assertNull(CamStream.parseSize(""));
+        assertNull(CamStream.parseSize(null));
+        assertNull(CamStream.parseSize("3840"));
+        assertNull(CamStream.parseSize("0x100"));
+        assertNull(CamStream.parseSize("axb"));
+        assertTrue(CamStream.fits("3840x2160", 3840, 2160));
+        assertTrue(CamStream.fits("3840x2160", 2160, 3840));
+        assertTrue(CamStream.fits("4096x2160", 3840, 2160));
+        assertFalse(CamStream.fits("1920x1080", 3840, 2160));
+        assertFalse(CamStream.fits(null, 1920, 1080));
+    }
+
+    @Test
+    public void statsLine() {
+        assertEquals("統計 fps_in=30 fps_out=29 drop=1 kbps=15200",
+                CamStream.formatStats(30, 29, 1, 1_900_000, 1000));
+        // 2 秒的統計換算成每秒
+        assertEquals("統計 fps_in=30 fps_out=30 drop=0 kbps=8000",
+                CamStream.formatStats(60, 60, 0, 2_000_000, 2000));
+        assertEquals("統計 fps_in=0 fps_out=0 drop=0 kbps=0", CamStream.formatStats(0, 0, 0, 0, 0));
     }
 
     @Test
@@ -106,7 +169,10 @@ public class CamStreamTest {
         assertEquals(6_220_800, CamStream.bitrateFor(1920, 1080));
         assertEquals(2_764_800, CamStream.bitrateFor(1280, 720));
         assertEquals(1_000_000, CamStream.bitrateFor(320, 240));
-        assertEquals(8_000_000, CamStream.bitrateFor(3840, 2160));
+        assertEquals(16_588_800, CamStream.bitrateFor(3840, 2160));
+        assertEquals(8_000_000, CamStream.bitrateFor(2560, 1440));
+        assertEquals(17_694_720, CamStream.bitrateFor(4096, 2160));
+        assertEquals(20_000_000, CamStream.bitrateFor(8000, 4000));
     }
 
     @Test

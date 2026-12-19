@@ -72,6 +72,15 @@ final class HotspotCameraLink {
 
         /** 已連上的電視端中斷（電視按返回、關機或網路斷線）；手機自己 stop() 不會呼叫。 */
         void onLinkDisconnected(String reason);
+
+        /** 鏡頭交給編碼器的實際尺寸（live-camera-4k D2：與要求的比較，判斷是否退回）。 */
+        void onStreamSize(int width, int height);
+
+        /** 這個尺寸的編碼器開不起來（live-camera-4k D2：4K 時退回 1080p）。 */
+        void onEncoderFailed(int width, int height);
+
+        /** 最近一秒實際送出的影格數（狀態列「@幀率」）。 */
+        void onSendRate(int fps);
     }
 
     /** 佇列中的一則訊息。 */
@@ -98,6 +107,10 @@ final class HotspotCameraLink {
     private volatile String tvName = "";
     private volatile int tvWidth;
     private volatile int tvHeight;
+    /** 接收端硬體解碼器可解的最大尺寸（live-camera-4k），例如「3840x2160」；舊版接收端為空。 */
+    private volatile String tvMaxDecode = "";
+    /** 接收端的協定版本；2 起影格帶送出時間。 */
+    private volatile int tvProto = 1;
     private Thread discoveryThread;
 
     /** 每次連線一個新的佇列，舊連線收尾時不會搶到新連線的訊息。 */
@@ -137,6 +150,20 @@ final class HotspotCameraLink {
 
     int tvHeight() {
         return tvHeight;
+    }
+
+    String tvMaxDecode() {
+        return tvMaxDecode;
+    }
+
+    /** 已連上、且接收端回報能解 3840x2160。 */
+    boolean tvSupports4k() {
+        return connected && CamStream.fits(tvMaxDecode, 3840, 2160);
+    }
+
+    /** 編碼器目前的實際尺寸；還沒有時為 null。 */
+    Size encodeSize() {
+        return encodeSize;
     }
 
     /** 開始尋找接收端（已在找或已連上時不重複）。 */
@@ -311,6 +338,8 @@ final class HotspotCameraLink {
         tvName = p.hello.optString("name", "");
         tvWidth = p.hello.optInt("width");
         tvHeight = p.hello.optInt("height");
+        tvMaxDecode = p.hello.optString("maxDecode", "");
+        tvProto = p.hello.optInt("proto", 1);
         final LinkedBlockingDeque<Out> q = new LinkedBlockingDeque<>();
         synchronized (queueLock) {
             queue = q;
@@ -323,7 +352,8 @@ final class HotspotCameraLink {
         byte[] config = codecConfig;
         if (config != null) enqueue(new Out(CamStream.TYPE_CONFIG, config, false));
         requestKeyFrame();
-        Log.i(TAG, "已連上電視接收端：" + tvName + " " + p.socket.getInetAddress());
+        Log.i(TAG, "已連上電視接收端：" + tvName + " " + p.socket.getInetAddress()
+                + " proto=" + tvProto + " maxDecode=" + tvMaxDecode + " decoder=" + p.hello.optString("decoder"));
         new Thread(() -> writerLoop(p.socket, q), "avd-hotspot-writer").start();
         new Thread(() -> watchLoop(p.socket), "avd-hotspot-watch").start();
         sendState();
@@ -346,7 +376,24 @@ final class HotspotCameraLink {
     private void writerLoop(Socket s, LinkedBlockingDeque<Out> q) {
         try {
             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 256 * 1024));
+            try {
+                s.setSendBufferSize(1024 * 1024); // 4K 的關鍵影格可能超過 1 MB
+            } catch (Exception ignored) {
+            }
+            long windowStart = System.currentTimeMillis();
+            int sentInWindow = 0;
+            int lastRate = -1;
             while (!s.isClosed()) {
+                long now = System.currentTimeMillis();
+                if (now - windowStart >= 1000) {
+                    final int rate = (int) Math.round(sentInWindow * 1000.0 / (now - windowStart));
+                    if (rate != lastRate) {
+                        lastRate = rate;
+                        main.post(() -> listener.onSendRate(rate));
+                    }
+                    windowStart = now;
+                    sentInWindow = 0;
+                }
                 Out o = q.pollFirst(PING_MS, TimeUnit.MILLISECONDS);
                 if (o == null) {
                     CamStream.writeMessage(out, CamStream.TYPE_PING, null);
@@ -358,6 +405,10 @@ final class HotspotCameraLink {
                         queuedBytes -= o.payload.length;
                         if (o.type == CamStream.TYPE_FRAME) queuedFrames--;
                     }
+                }
+                if (o.type == CamStream.TYPE_FRAME) {
+                    CamStream.stampSendTime(o.payload, System.currentTimeMillis()); // 送出當下（live-camera-4k D3）
+                    sentInWindow++;
                 }
                 CamStream.writeMessage(out, o.type, o.payload);
                 if (q.isEmpty()) out.flush();
@@ -461,6 +512,29 @@ final class HotspotCameraLink {
 
     // ---- 編碼 ----
 
+    /** 手機有沒有能即時編碼 width×height@fps 的 H.264 編碼器（live-camera-4k D2；直橫都試）。 */
+    static boolean canEncode(int width, int height, int fps) {
+        try {
+            for (android.media.MediaCodecInfo info
+                    : new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if (!info.isEncoder()) continue;
+                for (String type : info.getSupportedTypes()) {
+                    if (!MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(type)) continue;
+                    MediaCodecInfo.VideoCapabilities caps = info.getCapabilitiesForType(type).getVideoCapabilities();
+                    if (caps == null) continue;
+                    if (caps.areSizeAndRateSupported(width, height, fps) || caps.areSizeAndRateSupported(height, width, fps)) {
+                        Log.i(TAG, "編碼器 " + info.getName() + " 支援 " + width + "x" + height + "@" + fps);
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "查詢編碼器失敗", e);
+        }
+        Log.i(TAG, "沒有編碼器支援 " + width + "x" + height + "@" + fps);
+        return false;
+    }
+
     /** 給 CameraX Preview 的 SurfaceProvider：畫面送進硬體編碼器。 */
     Preview.SurfaceProvider surfaceProvider() {
         return this::onSurfaceRequested;
@@ -468,12 +542,16 @@ final class HotspotCameraLink {
 
     private void onSurfaceRequested(@NonNull SurfaceRequest request) {
         Size size = request.getResolution();
+        final int w = size.getWidth(), h = size.getHeight();
+        Log.i(TAG, "鏡頭畫面 " + w + "x" + h + " 送進編碼器，位元率 " + CamStream.bitrateFor(w, h));
+        main.post(() -> listener.onStreamSize(w, h));
         final Encoder e;
         try {
-            e = new Encoder(size.getWidth(), size.getHeight());
+            e = new Encoder(w, h);
         } catch (Exception ex) {
-            Log.e(TAG, "無法建立編碼器", ex);
+            Log.e(TAG, "無法建立 " + w + "x" + h + " 編碼器", ex);
             request.willNotProvideSurface();
+            main.post(() -> listener.onEncoderFailed(w, h));
             return;
         }
         Encoder old = encoder;
@@ -503,15 +581,20 @@ final class HotspotCameraLink {
         Encoder(int width, int height) throws IOException {
             MediaCodec c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             try {
-                configure(c, width, height, true);
-            } catch (Exception first) {
-                // 有些編碼器不接受指定 Baseline／等級，改用預設值
-                Log.w(TAG, "編碼器不接受 Baseline 設定，改用預設", first);
-                c.reset();
-                configure(c, width, height, false);
+                try {
+                    configure(c, width, height, true);
+                } catch (Exception first) {
+                    // 有些編碼器不接受指定 Baseline／等級，改用預設值
+                    Log.w(TAG, "編碼器不接受 Baseline 設定，改用預設", first);
+                    c.reset();
+                    configure(c, width, height, false);
+                }
+                inputSurface = c.createInputSurface();
+            } catch (RuntimeException ex) {
+                c.release(); // 硬體編碼器數量有限，失敗時一定要釋放
+                throw ex;
             }
             codec = c;
-            inputSurface = c.createInputSurface();
         }
 
         private void configure(MediaCodec c, int width, int height, boolean baseline) {
@@ -525,7 +608,9 @@ final class HotspotCameraLink {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) f.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
             if (baseline) {
                 f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
-                f.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41);
+                // 4K 需要 Level 5.1；1080p 用 4.1
+                f.setInteger(MediaFormat.KEY_LEVEL, (long) width * height > 1920L * 1088
+                        ? MediaCodecInfo.CodecProfileLevel.AVCLevel51 : MediaCodecInfo.CodecProfileLevel.AVCLevel41);
             }
             c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         }
@@ -570,8 +655,10 @@ final class HotspotCameraLink {
                             enqueue(new Out(CamStream.TYPE_CONFIG, config, false));
                         } else {
                             boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                            // proto 2 起預留送出時間欄位，寫出時才蓋上時間；舊版接收端維持原格式
+                            long timeSlot = tvProto >= 2 ? 0L : CamStream.NO_TIME;
                             enqueue(new Out(CamStream.TYPE_FRAME,
-                                    CamStream.encodeFrame(key, info.presentationTimeUs, buf, 0, info.size), key));
+                                    CamStream.encodeFrame(key, info.presentationTimeUs, timeSlot, buf, 0, info.size), key));
                         }
                     }
                     codec.releaseOutputBuffer(index, false);

@@ -17,5 +17,5 @@
 
 - [x] 4.1 `release.yml`：收集並驗證接收端 APK，Release 建立後再上傳。
 - [x] 4.2 本機：`testDebugUnitTest`、`assembleDebug`（兩個 APK）、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 4.3 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 AVD APK、接收端 APK、MSI。
+- [x] 4.3 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 AVD APK、接收端 APK、MSI。
 - [ ] 4.4 實機：電視安裝接收端；手機開「鏡頭」自動連上；延遲；四個方向與前鏡頭；錄影；電視按返回時手機改回、錄影繼續；開機自啟動。
