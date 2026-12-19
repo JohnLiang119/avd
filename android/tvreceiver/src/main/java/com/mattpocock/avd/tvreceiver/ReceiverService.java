@@ -38,6 +38,8 @@ public class ReceiverService extends Service {
     /** 開頭標記與回應的讀取逾時；之後的資料逾時（手機沒有畫面時每秒送 PING）。 */
     private static final int HANDSHAKE_TIMEOUT_MS = 5000;
     static final int STREAM_TIMEOUT_MS = 6000;
+    /** 4K 的資料量是 1080p 的 4 倍：接收緩衝至少 1 MiB（live-camera-4k D4）。 */
+    static final int RECEIVE_BUFFER = 1024 * 1024;
 
     private static volatile ReceiverSession current;
 
@@ -121,6 +123,7 @@ public class ReceiverService extends Service {
                 if (server == null || server.isClosed()) {
                     server = new ServerSocket();
                     server.setReuseAddress(true);
+                    server.setReceiveBufferSize(RECEIVE_BUFFER); // 綁定前設定，連線的 TCP 視窗才放得大
                     server.bind(new InetSocketAddress(CamStream.PORT));
                     Log.i(TAG, "監聽 " + CamStream.PORT + " 埠");
                 }
@@ -146,6 +149,11 @@ public class ReceiverService extends Service {
     private void handshake(Socket socket) {
         try {
             socket.setTcpNoDelay(true);
+            try {
+                socket.setReceiveBufferSize(RECEIVE_BUFFER);
+            } catch (Exception e) {
+                Log.w(TAG, "無法設定接收緩衝", e);
+            }
             socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
             if (!CamStream.readMagic(socket.getInputStream())) {
                 Log.w(TAG, "不是 AVD 的連線，關閉：" + socket.getInetAddress());
@@ -166,7 +174,12 @@ public class ReceiverService extends Service {
         ReceiverSession old = current;
         current = session;
         if (old != null) old.close("另一支手機連上了");
-        Log.i(TAG, "手機已連上：" + socket.getInetAddress());
+        int rcv = -1;
+        try {
+            rcv = socket.getReceiveBufferSize();
+        } catch (Exception ignored) {
+        }
+        Log.i(TAG, "手機已連上：" + socket.getInetAddress() + " 接收緩衝 " + rcv + " bytes");
         session.start();
         Intent intent = new Intent(this, ReceiverActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -195,8 +208,13 @@ public class ReceiverService extends Service {
             if (d != null) d.getRealSize(size);
             o.put("width", Math.max(size.x, size.y));
             o.put("height", Math.min(size.x, size.y));
+            // live-camera-4k：width／height 是系統畫面層大小；硬體解碼器能解多大另外回報
+            HardwareDecoder dec = HardwareDecoder.get();
+            o.put("proto", CamStream.PROTOCOL_VERSION);
+            o.put("maxDecode", dec.maxDecode);
+            o.put("decoder", dec.name);
         } catch (Exception e) {
-            Log.w(TAG, "組回應失敗", e);
+            Log.e(TAG, "組回應失敗", e);
         }
         return o.toString();
     }

@@ -15,11 +15,12 @@ import java.util.Arrays;
  *
  * <pre>
  * 手機 → 電視：開頭標記 "AVDCAM01"（8 位元組）
- * 電視 → 手機：一行 UTF-8 JSON（名稱、螢幕寬高），以 '\n' 結尾
+ * 電視 → 手機：一行 UTF-8 JSON（app、version、name、width、height；proto 2 起加 proto、maxDecode、decoder），以 '\n' 結尾
  * 手機 → 電視：訊息 [型別 1B][長度 4B 大端序][內容]
  *   FORMAT  JSON {width,height,rotation,mirror}
  *   CONFIG  編碼器的 SPS/PPS
- *   FRAME   [旗標 1B][PTS 微秒 8B][H.264 資料]，旗標 bit0＝關鍵影格
+ *   FRAME   [旗標 1B][PTS 微秒 8B]([送出時間 毫秒 8B])[H.264 資料]
+ *           旗標 bit0＝關鍵影格；bit1＝帶送出時間（只送給 proto ≥ 2 的接收端，live-camera-4k D3）
  *   STATE   JSON {recording}
  *   PING    （空）
  *   BYE     （空）
@@ -42,6 +43,13 @@ public final class CamStream {
     public static final int TYPE_BYE = 6;
 
     public static final int FLAG_KEY_FRAME = 1;
+    public static final int FLAG_SEND_TIME = 2;
+
+    /** 協定版本：2 起影格可帶送出時間、交握回報 maxDecode（live-camera-4k）。 */
+    public static final int PROTOCOL_VERSION = 2;
+
+    /** 沒有送出時間時 {@link Frame#sendTimeMs} 的值。 */
+    public static final long NO_TIME = -1;
 
     private CamStream() {}
 
@@ -60,11 +68,14 @@ public final class CamStream {
     public static final class Frame {
         public final boolean keyFrame;
         public final long ptsUs;
+        /** 手機送出當下的 System.currentTimeMillis()；沒有時為 {@link #NO_TIME}。 */
+        public final long sendTimeMs;
         public final byte[] data;
 
-        public Frame(boolean keyFrame, long ptsUs, byte[] data) {
+        public Frame(boolean keyFrame, long ptsUs, long sendTimeMs, byte[] data) {
             this.keyFrame = keyFrame;
             this.ptsUs = ptsUs;
+            this.sendTimeMs = sendTimeMs;
             this.data = data;
         }
     }
@@ -121,20 +132,47 @@ public final class CamStream {
         return new Message(type, payload);
     }
 
+    /** 不帶送出時間（proto 1 的格式，1.0.166 接收端看得懂）。 */
     public static byte[] encodeFrame(boolean keyFrame, long ptsUs, byte[] data, int offset, int length) {
-        byte[] out = new byte[9 + length];
-        out[0] = (byte) (keyFrame ? FLAG_KEY_FRAME : 0);
-        for (int i = 0; i < 8; i++) out[1 + i] = (byte) (ptsUs >>> (56 - 8 * i));
-        System.arraycopy(data, offset, out, 9, length);
+        return encodeFrame(keyFrame, ptsUs, NO_TIME, data, offset, length);
+    }
+
+    /** sendTimeMs 為 {@link #NO_TIME} 時不帶送出時間。 */
+    public static byte[] encodeFrame(boolean keyFrame, long ptsUs, long sendTimeMs, byte[] data, int offset, int length) {
+        boolean withTime = sendTimeMs != NO_TIME;
+        int header = withTime ? 17 : 9;
+        byte[] out = new byte[header + length];
+        out[0] = (byte) ((keyFrame ? FLAG_KEY_FRAME : 0) | (withTime ? FLAG_SEND_TIME : 0));
+        putLong(out, 1, ptsUs);
+        if (withTime) putLong(out, 9, sendTimeMs);
+        System.arraycopy(data, offset, out, header, length);
         return out;
     }
 
     public static Frame decodeFrame(byte[] payload) throws IOException {
         if (payload.length < 9) throw new IOException("影格過短");
         boolean key = (payload[0] & FLAG_KEY_FRAME) != 0;
-        long pts = 0;
-        for (int i = 0; i < 8; i++) pts = (pts << 8) | (payload[1 + i] & 0xFFL);
-        return new Frame(key, pts, Arrays.copyOfRange(payload, 9, payload.length));
+        boolean withTime = (payload[0] & FLAG_SEND_TIME) != 0;
+        if (withTime && payload.length < 17) throw new IOException("影格過短");
+        long pts = getLong(payload, 1);
+        long sendTime = withTime ? getLong(payload, 9) : NO_TIME;
+        int header = withTime ? 17 : 9;
+        return new Frame(key, pts, sendTime, Arrays.copyOfRange(payload, header, payload.length));
+    }
+
+    /** 寫出前蓋上送出當下的時間；影格沒有預留送出時間欄位時不動。 */
+    public static void stampSendTime(byte[] payload, long sendTimeMs) {
+        if (payload != null && payload.length >= 17 && (payload[0] & FLAG_SEND_TIME) != 0) putLong(payload, 9, sendTimeMs);
+    }
+
+    private static void putLong(byte[] out, int at, long v) {
+        for (int i = 0; i < 8; i++) out[at + i] = (byte) (v >>> (56 - 8 * i));
+    }
+
+    private static long getLong(byte[] in, int at) {
+        long v = 0;
+        for (int i = 0; i < 8; i++) v = (v << 8) | (in[at + i] & 0xFFL);
+        return v;
     }
 
     // ---- SPS/PPS ----
@@ -200,10 +238,47 @@ public final class CamStream {
         return r == 90 || r == 270;
     }
 
-    /** 編碼位元率：寬×高×30×0.1，夾在 1～8 Mbps（design.md D3）。 */
+    /**
+     * 編碼位元率（live-camera-4k D5）：1080p 以下 寬×高×3，夾在 1～8 Mbps（1080p 約 6.2 Mbps）；
+     * 超過 1080p 寬×高×2，夾在 8～20 Mbps（4K 約 16.6 Mbps）。
+     */
     public static int bitrateFor(int width, int height) {
-        long bps = (long) width * height * 3;
-        return (int) Math.max(1_000_000L, Math.min(8_000_000L, bps));
+        long pixels = (long) width * height;
+        if (pixels > 1920L * 1088) return (int) Math.max(8_000_000L, Math.min(20_000_000L, pixels * 2));
+        return (int) Math.max(1_000_000L, Math.min(8_000_000L, pixels * 3));
+    }
+
+    // ---- 尺寸與統計（live-camera-4k）----
+
+    /** 「3840x2160」（也接受 × 與大寫 X）→ {寬, 高}；格式不對回傳 null。 */
+    public static int[] parseSize(String text) {
+        if (text == null) return null;
+        String[] parts = text.trim().split("[xX×]");
+        if (parts.length != 2) return null;
+        try {
+            int w = Integer.parseInt(parts[0].trim());
+            int h = Integer.parseInt(parts[1].trim());
+            return w > 0 && h > 0 ? new int[]{w, h} : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** maxDecode（如「3840x2160」）是否容得下 w×h；不分直橫。 */
+    public static boolean fits(String maxDecode, int w, int h) {
+        int[] max = parseSize(maxDecode);
+        if (max == null) return false;
+        int longMax = Math.max(max[0], max[1]), shortMax = Math.min(max[0], max[1]);
+        return Math.max(w, h) <= longMax && Math.min(w, h) <= shortMax;
+    }
+
+    /** 接收端每秒一行的統計（live-camera-4k）；elapsedMs 是這段統計的時間長度。 */
+    public static String formatStats(int framesIn, int framesOut, int dropped, long bytes, long elapsedMs) {
+        double sec = Math.max(1, elapsedMs) / 1000.0;
+        return "統計 fps_in=" + Math.round(framesIn / sec)
+                + " fps_out=" + Math.round(framesOut / sec)
+                + " drop=" + dropped
+                + " kbps=" + Math.round(bytes * 8 / 1000.0 / sec);
     }
 
     /** 某 /24 網段內要嘗試的位址（略過自己、.0 與 .255），自己附近的位址先試。 */

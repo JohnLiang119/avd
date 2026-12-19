@@ -29,11 +29,23 @@ final class LiveCameraLogic {
 
     private LiveCameraLogic() {}
 
-    /** 經熱點連上電視接收端時的狀態列文字（OpenSpec live-camera-hotspot）。 */
-    static String describeLink(String name, int width, int height) {
+    static final String NO_4K_HINT = "此手機不支援 4K，已改用 1080p";
+
+    /**
+     * 經熱點連上電視接收端時的狀態列文字（live-camera-4k D6）：顯示實際送出的尺寸與每秒影格數，
+     * 不是電視回報的畫面層大小。還沒開始送時只顯示名稱。
+     */
+    static String describeLink(String name, int sentWidth, int sentHeight, int fps) {
         String n = name == null || name.trim().isEmpty() ? "AVD 鏡頭接收" : name.trim();
-        if (width > 0 && height > 0) return "電視：" + n + " " + width + "×" + height + "（熱點）";
+        if (sentWidth > 0 && sentHeight > 0) {
+            return "電視：" + n + "　送出 " + sentWidth + "×" + sentHeight + (fps > 0 ? " @" + fps : "");
+        }
         return "電視：" + n + "（熱點）";
+    }
+
+    /** 要求 4K 時鏡頭實際給的尺寸是否真的是 4K（長邊 ≥ 3840、短邊 ≥ 2160）；不是就要退回 1080p。 */
+    static boolean isUhd(int width, int height) {
+        return Math.max(width, height) >= 3840 && Math.min(width, height) >= 2160;
     }
 
     /**
