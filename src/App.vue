@@ -4537,7 +4537,7 @@ const openRecordings = () => {
 /** 即時鏡頭：開啟原生畫面，關閉後若有新錄影檔就提示，清單開著時重新整理。 */
 const startLiveCamera = async () => {
   try {
-    const result = await openLiveCamera();
+    const result = await openLiveCamera(rememberedTv.value?.host);
     const message = liveCameraClosedMessage(result);
     if (message) showToast(message);
     if (result.savedCount > 0 && showRecordings.value) void androidRec.loadRecordings();

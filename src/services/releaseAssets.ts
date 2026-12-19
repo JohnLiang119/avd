@@ -13,19 +13,24 @@ export interface ApkAsset {
 }
 
 /**
- * 從 release 的 assets 陣列中挑出 APK。名稱以 `.apk` 結尾（不分大小寫）的第一個；
+ * 從 release 的 assets 陣列中挑出 AVD 本身的 APK（名稱以 `.apk` 結尾，不分大小寫）；
  * 沒有可用的 `browser_download_url` 時視為沒有。
+ *
+ * Release 另附電視用的接收端 `TVReceiver_<版號>.apk`（live-camera-hotspot D7），手機絕不能選到它：
+ * 優先 `AVD` 開頭的，其次第一個名稱不含 `receiver` 的；只剩接收端時回傳 null。
  */
 export function pickApkAsset(assets: unknown): ApkAsset | null {
   if (!Array.isArray(assets)) return null;
+  const apks: ApkAsset[] = [];
   for (const a of assets) {
     const name = String((a as { name?: unknown })?.name ?? '');
     const url = String((a as { browser_download_url?: unknown })?.browser_download_url ?? '');
-    if (name.toLowerCase().endsWith('.apk') && url.startsWith('http')) {
-      return { url, name };
+    const lower = name.toLowerCase();
+    if (lower.endsWith('.apk') && !lower.includes('receiver') && url.startsWith('http')) {
+      apks.push({ url, name });
     }
   }
-  return null;
+  return apks.find(a => /^avd/i.test(a.name)) ?? apks[0] ?? null;
 }
 
 /** 自 tag（如 `v1.0.107`）取出版本號；取不到回傳空字串。 */

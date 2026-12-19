@@ -26,6 +26,16 @@ describe('Release 附件挑選', () => {
     expect(pickApkAsset({})).toBeNull();
   });
 
+  it('有電視接收端 APK 時仍挑 AVD 本身（不論順序）', () => {
+    const withReceiver = [
+      { name: 'TVReceiver_1.0.166.apk', browser_download_url: 'https://x/TVReceiver_1.0.166.apk' },
+      { name: 'AVD_1.0.166_arm64-v8a.apk', browser_download_url: 'https://x/AVD_1.0.166_arm64-v8a.apk' },
+    ];
+    expect(pickApkAsset(withReceiver)?.name).toBe('AVD_1.0.166_arm64-v8a.apk');
+    expect(pickApkAsset([...withReceiver].reverse())?.name).toBe('AVD_1.0.166_arm64-v8a.apk');
+    expect(pickApkAsset([withReceiver[0]])).toBeNull();
+  });
+
   it('自 tag 取版本號', () => {
     expect(versionFromTag('v1.0.107')).toBe('1.0.107');
     expect(versionFromTag('1.0.107')).toBe('1.0.107');

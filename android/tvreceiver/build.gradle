@@ -1,0 +1,55 @@
+apply plugin: 'com.android.application'
+
+// 「AVD 鏡頭接收」（OpenSpec live-camera-hotspot D1）：裝在電視上的小 App，純 Java、沒有原生函式庫，
+// 32 位元電視也能裝。版號與簽章與手機版 AVD 相同（版號由 app/build.gradle 讀取，進版腳本只需改一處）。
+def appGradle = file('../app/build.gradle').text
+def avdVersionCode = (appGradle =~ /versionCode (\d+)/)[0][1] as int
+def avdVersionName = (appGradle =~ /versionName "([^"]+)"/)[0][1]
+
+android {
+    namespace = "com.mattpocock.avd.tvreceiver"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.mattpocock.avd.tvreceiver"
+        minSdkVersion 21
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode avdVersionCode
+        versionName avdVersionName
+    }
+    signingConfigs {
+        release {
+            storeFile file('../app/release.keystore')
+            storePassword 'avd123456'
+            keyAlias 'avd'
+            keyPassword 'avd123456'
+            v1SigningEnabled true
+            v2SigningEnabled true
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.release
+        }
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+    sourceSets {
+        main {
+            java.srcDirs += '../camstream/src/main/java'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        // 電視端不需要觸控；沒有觸控螢幕的電視也要能安裝
+        disable 'MissingLeanbackSupport'
+    }
+}
+
+dependencies {
+    testImplementation "junit:junit:$junitVersion"
+}

@@ -37,6 +37,12 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
+    sourceSets {
+        main {
+            // 即時鏡頭經熱點傳到電視的封包格式，與電視端「AVD 鏡頭接收」共用（OpenSpec live-camera-hotspot D2）
+            java.srcDirs += '../camstream/src/main/java'
+        }
+    }
     packagingOptions {
         jniLibs {
             useLegacyPackaging true

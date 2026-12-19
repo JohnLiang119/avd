@@ -21,6 +21,8 @@ public class LiveCameraPlugin extends Plugin {
     @PluginMethod
     public void open(PluginCall call) {
         Intent intent = new Intent(getContext(), LiveCameraActivity.class);
+        String tvHost = call.getString("tvHost");
+        if (tvHost != null && !tvHost.trim().isEmpty()) intent.putExtra(LiveCameraActivity.EXTRA_TV_HOST, tvHost.trim());
         startActivityForResult(call, intent, "onLiveCameraClosed");
     }
 
