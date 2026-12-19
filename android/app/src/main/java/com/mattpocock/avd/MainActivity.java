@@ -25,6 +25,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TvCastPlugin.class);
         registerPlugin(ScreenRecordPlugin.class);
         registerPlugin(LiveCameraPlugin.class);
+        registerPlugin(ScreenMirrorPlugin.class);
         super.onCreate(savedInstanceState);
         handleIntent(getIntent());
     }

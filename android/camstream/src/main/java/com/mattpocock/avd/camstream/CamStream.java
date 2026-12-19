@@ -272,6 +272,23 @@ public final class CamStream {
         return Math.max(w, h) <= longMax && Math.min(w, h) <= shortMax;
     }
 
+    /**
+     * 把 w×h 的畫面等比例縮進框內（不放大），框依畫面方向決定：橫式 maxLong×maxShort、直式 maxShort×maxLong。
+     * 寬高向下取到 16 的倍數（最小 16），硬體編碼器才接受（screen-mirror-hotspot D3）。
+     */
+    public static int[] fitWithin(int w, int h, int maxLong, int maxShort) {
+        if (w <= 0 || h <= 0) return new int[]{align16(maxLong), align16(maxShort)};
+        boolean portrait = h > w;
+        int boxW = portrait ? maxShort : maxLong;
+        int boxH = portrait ? maxLong : maxShort;
+        double scale = Math.min(1.0, Math.min((double) boxW / w, (double) boxH / h));
+        return new int[]{align16((int) Math.floor(w * scale)), align16((int) Math.floor(h * scale))};
+    }
+
+    private static int align16(int v) {
+        return Math.max(16, v / 16 * 16);
+    }
+
     /** 接收端每秒一行的統計（live-camera-4k）；elapsedMs 是這段統計的時間長度。 */
     public static String formatStats(int framesIn, int framesOut, int dropped, long bytes, long elapsedMs) {
         double sec = Math.max(1, elapsedMs) / 1000.0;

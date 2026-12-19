@@ -1,0 +1,134 @@
+package com.mattpocock.avd;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.util.Log;
+
+import androidx.activity.result.ActivityResult;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import org.json.JSONObject;
+
+/**
+ * 投螢幕（OpenSpec screen-mirror-hotspot）的前端介面：start（系統授權後開始）、stop、getStatus，
+ * 狀態變化以 `mirrorStatus` 事件推送。投放本身在 {@link ScreenMirrorService}。
+ */
+@CapacitorPlugin(
+        name = "ScreenMirror",
+        permissions = {
+                // 通知列的狀態與「停止」鈕；被拒時照常投放，只是少了通知
+                @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})
+        }
+)
+public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.StatusListener {
+
+    private static final String TAG = "ScreenMirrorPlugin";
+
+    @Override
+    public void load() {
+        super.load();
+        ScreenMirrorService.setStatusListener(this);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        ScreenMirrorService.setStatusListener(null);
+        super.handleOnDestroy();
+    }
+
+    @Override
+    public void onMirrorStatus(JSONObject status) {
+        try {
+            notifyListeners("mirrorStatus", JSObject.fromJSONObject(status));
+        } catch (Exception e) {
+            Log.w(TAG, "無法轉送投螢幕狀態", e);
+        }
+    }
+
+    @PluginMethod
+    public void getStatus(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(ScreenMirrorService.currentStatus()));
+        } catch (Exception e) {
+            call.reject("無法取得狀態: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void start(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && getPermissionState("notifications") != PermissionState.GRANTED) {
+            requestPermissionForAlias("notifications", call, "notificationPermissionResult");
+            return;
+        }
+        requestCapture(call);
+    }
+
+    @PermissionCallback
+    private void notificationPermissionResult(PluginCall call) {
+        requestCapture(call); // 不論是否允許通知都繼續
+    }
+
+    private void requestCapture(PluginCall call) {
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getContext()
+                    .getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                call.reject("這支手機不支援螢幕擷取", "UNSUPPORTED");
+                return;
+            }
+            Intent consent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // 固定分享整個螢幕：切到其他 App 看影片時才會繼續投（單一 App 分享在切走後就停）
+                consent = mpm.createScreenCaptureIntent(
+                        android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay());
+            } else {
+                consent = mpm.createScreenCaptureIntent();
+            }
+            startActivityForResult(call, consent, "captureResult");
+        } catch (Exception e) {
+            Log.e(TAG, "無法開啟螢幕擷取授權", e);
+            call.reject("無法開始投螢幕: " + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void captureResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result == null ? null : result.getData();
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || data == null) {
+            call.reject("未允許螢幕擷取", "DENIED");
+            return;
+        }
+        String tvHost = call.getString("tvHost");
+        try {
+            ScreenMirrorService.start(getContext(), result.getResultCode(), data,
+                    tvHost == null || tvHost.trim().isEmpty() ? null : tvHost.trim());
+            JSObject ret = new JSObject();
+            ret.put("started", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            Log.e(TAG, "無法啟動投螢幕服務", e);
+            call.reject("無法開始投螢幕: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void stop(PluginCall call) {
+        ScreenMirrorService.stop(getContext());
+        call.resolve();
+    }
+}

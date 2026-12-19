@@ -571,6 +571,40 @@ final class HotspotCameraLink {
         });
     }
 
+    /**
+     * 給「投螢幕」用（screen-mirror-hotspot D1）：建一個 width×height 的編碼器並回傳它的輸入 Surface，
+     * 由呼叫端接到 VirtualDisplay。舊的編碼器會先釋放（呼叫端應先把 VirtualDisplay 的 Surface 拿掉）。
+     * 螢幕畫面本來就是正的：旋轉 0、不鏡像。失敗回傳 null，並通知 onEncoderFailed。
+     */
+    Surface startScreenEncoder(int width, int height) {
+        releaseEncoder();
+        final Encoder e;
+        try {
+            e = new Encoder(width, height);
+        } catch (Exception ex) {
+            Log.e(TAG, "無法建立 " + width + "x" + height + " 螢幕編碼器", ex);
+            main.post(() -> listener.onEncoderFailed(width, height));
+            return null;
+        }
+        encoder = e;
+        encodeSize = new Size(width, height);
+        codecConfig = null;
+        rotationDegrees = 0;
+        mirror = false;
+        Log.i(TAG, "螢幕畫面 " + width + "x" + height + " 送進編碼器，位元率 " + CamStream.bitrateFor(width, height));
+        sendFormat();
+        e.start();
+        main.post(() -> listener.onStreamSize(width, height));
+        return e.inputSurface;
+    }
+
+    /** 釋放目前的編碼器（投螢幕時電視中斷，或結束）。 */
+    void releaseEncoder() {
+        Encoder e = encoder;
+        encoder = null;
+        if (e != null) e.release();
+    }
+
     /** 一個硬體編碼器：輸入是 Surface，輸出（SPS/PPS 與影格）送進佇列。 */
     private final class Encoder {
         final MediaCodec codec;

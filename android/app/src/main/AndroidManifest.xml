@@ -76,6 +76,15 @@
             android:exported="false" />
 
         <!--
+            投螢幕（OpenSpec screen-mirror-hotspot）：手機螢幕經熱點即時送到電視上的「AVD 鏡頭接收」。
+            MediaProjection 由 mediaProjection 型別的前景服務持有，離開 AVD 後繼續投。
+        -->
+        <service
+            android:name=".ScreenMirrorService"
+            android:foregroundServiceType="mediaProjection"
+            android:exported="false" />
+
+        <!--
             背景錄網頁影片（android-screen-record design.md D9）：網頁在虛擬螢幕上播放並錄下，
             不占用真實螢幕。前景服務型別 mediaPlayback（播放網頁影片），錄麥克風時再加 microphone。
         -->
