@@ -98,4 +98,31 @@ public class LiveCameraLogicTest {
         assertEquals("錄影太短或沒有錄到畫面，未存檔", finishMessage(8, "a.mp4"));
         assertEquals("錄影失敗（錯誤碼 6），未存檔", finishMessage(6, "a.mp4"));
     }
+
+    @Test
+    public void pickMacroLensPrefersCloseUpMagnification() {
+        Lens main = new Lens("0", null, 6.9f, 10f, true, 50f);        // 最近 10cm
+        Lens wide = new Lens("0", "3", 2.2f, 25f, false, 8f);         // 最近 4cm，但焦距短，放大少
+        Lens tele = new Lens("0", "4", 15f, 10f, false, 50f);         // 長焦近拍：最近 10cm
+        Lens fixedMacro = new Lens("5", null, 1.8f, 0f, false, 2f);   // 定焦微距不列入
+        assertSame(tele, pickMacroLens(java.util.Arrays.asList(main, wide, tele, fixedMacro)));
+        assertSame(main, pickMacroLens(java.util.Arrays.asList(main, wide, fixedMacro)));
+        assertNull(pickMacroLens(java.util.Arrays.asList(fixedMacro)));
+        assertNull(pickMacroLens(null));
+    }
+
+    @Test
+    public void pickMacroLensTiePrefersMacroAf() {
+        Lens a = new Lens("0", null, 5f, 10f, false, 12f);
+        Lens b = new Lens("2", null, 5f, 10f, true, 12f);
+        assertSame(b, pickMacroLens(java.util.Arrays.asList(a, b)));
+    }
+
+    @Test
+    public void describeLensText() {
+        assertEquals("鏡頭 0／實體 4：焦距 15.0mm、最近約 10cm、50MP",
+                describeLens(new Lens("0", "4", 15f, 10f, false, 50.3f)));
+        assertEquals("鏡頭 2：焦距 1.8mm、定焦、2MP、微距對焦",
+                describeLens(new Lens("2", null, 1.8f, 0f, true, 2f)));
+    }
 }
