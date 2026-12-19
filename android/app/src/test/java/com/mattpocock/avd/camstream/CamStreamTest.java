@@ -204,4 +204,17 @@ public class CamStreamTest {
         assertNull(CamStream.splitParameterSets(new byte[]{0, 0, 0, 1, 0x67, 1}));
         assertNull(CamStream.splitParameterSets(null));
     }
+
+    @Test
+    public void fitWithinScreen() {
+        // POCO F8 Ultra 直式 1220x2712 → 框 1080x1920
+        assertArrayEquals(new int[]{848, 1920}, CamStream.fitWithin(1220, 2712, 1920, 1080));
+        // 轉橫 2712x1220 → 框 1920x1080
+        assertArrayEquals(new int[]{1920, 848}, CamStream.fitWithin(2712, 1220, 1920, 1080));
+        // 比框小的不放大，只取 16 的倍數
+        assertArrayEquals(new int[]{720, 1280}, CamStream.fitWithin(720, 1280, 1920, 1080));
+        assertArrayEquals(new int[]{1920, 1072}, CamStream.fitWithin(1920, 1080, 1920, 1080));
+        assertArrayEquals(new int[]{16, 16}, CamStream.fitWithin(5, 5, 1920, 1080));
+        assertArrayEquals(new int[]{1920, 1072}, CamStream.fitWithin(0, 0, 1920, 1080));
+    }
 }

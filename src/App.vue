@@ -136,9 +136,28 @@
             style="padding: 0 6px; flex-shrink: 0; font-size: 12px;"
             @click="startLiveCamera"
           >鏡頭</van-button>
+          <!--
+            Android：投螢幕（OpenSpec screen-mirror-hotspot）。手機螢幕經熱點即時送到電視上的「AVD 鏡頭接收」，
+            熱點不會被關；任何 App 的影片都能投（聲音仍從手機播放）。投放中再按一次停止。
+          -->
+          <van-button
+            v-if="androidRec.supported"
+            size="mini"
+            :type="mirrorStatus.active ? 'danger' : 'default'"
+            :title="mirrorStatus.active ? '停止投螢幕' : '投螢幕：手機畫面經熱點即時顯示在電視（需電視上的「AVD 鏡頭接收」）'"
+            :aria-label="mirrorStatus.active ? '停止投螢幕' : '投螢幕'"
+            style="padding: 0 6px; flex-shrink: 0; font-size: 12px;"
+            @click="toggleScreenMirror"
+          >{{ mirrorStatus.active ? '停投' : '投螢幕' }}</van-button>
           <van-button size="mini" native-type="submit" :style="GLYPH_BUTTON_STYLE">{{ ACTION_GLYPH.submit }}</van-button>
         </div>
       </van-form>
+
+      <!-- 投螢幕狀態（screen-mirror-hotspot）：投放中或剛結束時顯示一行 -->
+      <div
+        v-if="androidRec.supported && mirrorText"
+        :style="`margin: 0 10px 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px; background: ${mirrorStatus.active ? UI_COLOR.okSurface : '#f1f5f9'}; color: ${mirrorStatus.active ? UI_COLOR.ok : '#475569'};`"
+      >{{ mirrorText }}</div>
 
       <!--
         網頁錄影預覽（OpenSpec android-screen-record D11）：錄製期間每秒更新一張縮圖，下方一行階段文字，
@@ -2450,6 +2469,10 @@ import { useScreenRecorder } from './composables/useScreenRecorder';
 import { useAndroidScreenRecord } from './composables/useAndroidScreenRecord';
 import { openLiveCamera, liveCameraClosedMessage } from './services/liveCamera';
 import {
+  IDLE_MIRROR_STATUS, describeMirrorStatus, getScreenMirrorStatus, onScreenMirrorStatus,
+  startScreenMirror, stopScreenMirror, type MirrorStatus,
+} from './services/screenMirror';
+import {
   RECORD_MAX_MINUTES_LIMIT,
   RECORD_DELAY_SECONDS_LIMIT,
   sanitizeMaxMinutes,
@@ -4533,6 +4556,37 @@ const openRecordings = () => {
   showRecordings.value = true;
   void androidRec.loadRecordings();
 };
+
+/** 投螢幕（screen-mirror-hotspot）：狀態由原生推送；沒在投放時按下就開始，投放中按下就停止。 */
+const mirrorStatus = ref<MirrorStatus>({ ...IDLE_MIRROR_STATUS });
+const mirrorText = computed(() => describeMirrorStatus(mirrorStatus.value));
+let mirrorHandle: { remove: () => Promise<void> } | null = null;
+const toggleScreenMirror = async () => {
+  try {
+    if (mirrorStatus.value.active) {
+      await stopScreenMirror();
+    } else {
+      await startScreenMirror(rememberedTv.value?.host);
+      showToast('開始投螢幕：請在電視上開啟「AVD 鏡頭接收」');
+    }
+  } catch (e: any) {
+    // 使用者在系統視窗按取消：不算錯誤
+    if (e?.code === 'DENIED') return;
+    reportError('投螢幕', e?.message || String(e));
+  }
+};
+onMounted(async () => {
+  if (!androidRec.supported) return;
+  try {
+    mirrorHandle = await onScreenMirrorStatus(s => { mirrorStatus.value = s; });
+    mirrorStatus.value = await getScreenMirrorStatus();
+  } catch {
+    // 舊版原生沒有這個外掛：不顯示狀態
+  }
+});
+onUnmounted(() => {
+  void mirrorHandle?.remove();
+});
 
 /** 即時鏡頭：開啟原生畫面，關閉後若有新錄影檔就提示，清單開著時重新整理。 */
 const startLiveCamera = async () => {
