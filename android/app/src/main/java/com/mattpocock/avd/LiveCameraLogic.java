@@ -43,6 +43,70 @@ final class LiveCameraLogic {
         return "電視：" + n + "（熱點）";
     }
 
+    static final String NO_4K_STREAM_HINT = "手機無法同時 4K 錄影與 4K 送電視，電視改送 1080p（錄影仍是 4K）";
+
+    // ---- 微距（OpenSpec live-camera-uhd-macro）----
+
+    /** 一顆後鏡頭（邏輯鏡頭本身，或邏輯鏡頭底下的實體鏡頭）的對焦相關規格。 */
+    static final class Lens {
+        final String cameraId;
+        /** 實體鏡頭 ID；邏輯鏡頭本身為 null。 */
+        final String physicalId;
+        final float focalMm;
+        /** 最近對焦距離（屈光度，1/公尺）；0 表示定焦。 */
+        final float minFocusDiopters;
+        /** 支援 CONTROL_AF_MODE_MACRO。 */
+        final boolean macroAf;
+        final float megapixels;
+
+        Lens(String cameraId, String physicalId, float focalMm, float minFocusDiopters, boolean macroAf, float megapixels) {
+            this.cameraId = cameraId;
+            this.physicalId = physicalId;
+            this.focalMm = focalMm;
+            this.minFocusDiopters = minFocusDiopters;
+            this.macroAf = macroAf;
+            this.megapixels = megapixels;
+        }
+
+        /** 最近對焦距離（公分）；定焦回傳 0。 */
+        int closestCm() {
+            return minFocusDiopters > 0 ? Math.round(100f / minFocusDiopters) : 0;
+        }
+
+        /** 近拍時的放大程度：焦距 ÷ 最近對焦距離（數值越大，同樣大小的東西在畫面上越大）。 */
+        float closeUpScore() {
+            return focalMm * minFocusDiopters;
+        }
+    }
+
+    /**
+     * 挑最適合微距的鏡頭：近拍放大程度（焦距 × 屈光度）最大的；一樣時優先支援微距自動對焦的。
+     * 定焦（無法對焦）的鏡頭不列入；都沒有時回傳 null。
+     */
+    static Lens pickMacroLens(java.util.List<Lens> lenses) {
+        Lens best = null;
+        if (lenses == null) return null;
+        for (Lens l : lenses) {
+            if (l == null || l.minFocusDiopters <= 0 || l.focalMm <= 0) continue;
+            if (best == null || l.closeUpScore() > best.closeUpScore() + 0.01f
+                    || (Math.abs(l.closeUpScore() - best.closeUpScore()) <= 0.01f && l.macroAf && !best.macroAf)) {
+                best = l;
+            }
+        }
+        return best;
+    }
+
+    /** 「鏡頭 0／實體 2：焦距 6.9mm、最近約 8cm、50MP、微距對焦」 */
+    static String describeLens(Lens l) {
+        StringBuilder b = new StringBuilder("鏡頭 ").append(l.cameraId);
+        if (l.physicalId != null) b.append("／實體 ").append(l.physicalId);
+        b.append("：焦距 ").append(String.format(java.util.Locale.ROOT, "%.1f", l.focalMm)).append("mm、");
+        b.append(l.closestCm() > 0 ? "最近約 " + l.closestCm() + "cm" : "定焦");
+        if (l.megapixels > 0) b.append("、").append(Math.round(l.megapixels)).append("MP");
+        if (l.macroAf) b.append("、微距對焦");
+        return b.toString();
+    }
+
     /** 要求 4K 時鏡頭實際給的尺寸是否真的是 4K（長邊 ≥ 3840、短邊 ≥ 2160）；不是就要退回 1080p。 */
     static boolean isUhd(int width, int height) {
         return Math.max(width, height) >= 3840 && Math.min(width, height) >= 2160;

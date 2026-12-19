@@ -11,6 +11,9 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureRequest;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
@@ -40,7 +43,14 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.camera.core.AspectRatio;
+import androidx.camera.camera2.interop.Camera2CameraControl;
+import androidx.camera.camera2.interop.Camera2CameraInfo;
+import androidx.camera.camera2.interop.CaptureRequestOptions;
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
+import androidx.camera.core.Camera;
+import androidx.camera.core.CameraInfo;
 import androidx.camera.core.CameraSelector;
+import androidx.camera.core.DynamicRange;
 import androidx.camera.core.Preview;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
@@ -55,6 +65,7 @@ import androidx.camera.video.Quality;
 import androidx.camera.video.QualitySelector;
 import androidx.camera.video.Recorder;
 import androidx.camera.video.Recording;
+import androidx.camera.video.VideoCapabilities;
 import androidx.camera.video.VideoCapture;
 import androidx.camera.video.VideoRecordEvent;
 import androidx.camera.view.PreviewView;
@@ -66,6 +77,9 @@ import androidx.core.view.WindowInsetsCompat;
 import com.google.common.util.concurrent.ListenableFuture;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import java.util.Date;
 import java.util.Map;
 import java.util.TimeZone;
@@ -127,10 +141,23 @@ public class LiveCameraActivity extends AppCompatActivity {
     private Preview.SurfaceProvider linkProvider;
     /** 目前接在 Preview 上的 SurfaceProvider；相同就不重設，避免畫面重新開始。 */
     private Preview.SurfaceProvider currentProvider;
-    /** 使用者選了 4K（預設 1080p，每次開啟都從 1080p 開始）。 */
+    /** 使用者選了 4K（預設 1080p，每次開啟都從 1080p 開始）：錄影 4K；電視能解時送電視也 4K。 */
     private boolean want4k;
-    /** 剛切到 4K、等鏡頭回報實際尺寸以確認是否真的是 4K。 */
+    /** 目前綁定的預覽（送電視的畫面）／錄影是否為 4K。 */
+    private boolean previewUhd;
+    private boolean recorderUhd;
+    /** 這次開啟中，手機已證實無法 4K 送電視（鏡頭給不出或編碼器開不起來）；之後只錄 4K、送 1080p。 */
+    private boolean streamUhdBlocked;
+    /** 手機的 H.264 編碼器能否即時 4K@30；第一次需要時才查。 */
+    private Boolean phoneEncodes4k;
+    /** 剛換成 4K 預覽、等鏡頭回報實際尺寸以確認是否真的是 4K。 */
     private boolean checking4k;
+    /** 微距（OpenSpec live-camera-uhd-macro）：挑近拍放大最多的後鏡頭，支援時用微距自動對焦。 */
+    private Button macroButton;
+    private boolean macroOn;
+    private LiveCameraLogic.Lens macroLens;
+    private final List<LiveCameraLogic.Lens> backLenses = new ArrayList<>();
+    private Camera camera;
     /** 最近一秒實際送出的影格數。 */
     private int sendFps;
     /** onStart～onStop 之間；只有畫面在前景時才把鏡頭畫面放到電視。 */
@@ -178,17 +205,18 @@ public class LiveCameraActivity extends AppCompatActivity {
             public void onLinkDisconnected(String reason) {
                 sendFps = 0;
                 if (presentation == null) onTvLost();
-                refreshDisplay();
-                if (want4k && recording == null && !stopping) setQuality(false); // 沒有電視時回到預設 1080p
+                refreshDisplay(); // 內含 reconcileUseCases：沒有電視時預覽回到 1080p，錄影維持使用者的選擇
             }
 
             @Override
             public void onStreamSize(int width, int height) {
                 if (!checking4k) return;
                 checking4k = false;
-                if (want4k && !LiveCameraLogic.isUhd(width, height)) {
-                    Log.w(TAG, "要求 4K，鏡頭只給 " + width + "x" + height + "，退回 1080p");
-                    fallBackTo1080p();
+                if (previewUhd && !LiveCameraLogic.isUhd(width, height)) {
+                    Log.w(TAG, "要求 4K 預覽，鏡頭只給 " + width + "x" + height + "，電視改送 1080p");
+                    streamUhdBlocked = true;
+                    showHint(LiveCameraLogic.NO_4K_STREAM_HINT);
+                    reconcileUseCases();
                 } else {
                     updateStatusLine();
                 }
@@ -196,8 +224,10 @@ public class LiveCameraActivity extends AppCompatActivity {
 
             @Override
             public void onEncoderFailed(int width, int height) {
-                if (want4k) {
-                    fallBackTo1080p();
+                if (previewUhd) {
+                    streamUhdBlocked = true;
+                    showHint("此手機無法即時編碼 4K，電視改送 1080p" + (want4k ? "（錄影仍是 4K）" : ""));
+                    reconcileUseCases();
                 } else {
                     showHint("無法建立 " + width + "×" + height + " 的編碼器，電視收不到畫面");
                 }
@@ -342,9 +372,12 @@ public class LiveCameraActivity extends AppCompatActivity {
         qualityButton = button("1080p");
         qualityButton.setOnClickListener(v -> toggleQuality());
         qualityButton.setVisibility(View.GONE);
+        macroButton = button("微距");
+        macroButton.setOnClickListener(v -> toggleMacro());
+        macroButton.setVisibility(View.GONE);
         closeButton = button("結束");
         closeButton.setOnClickListener(v -> requestClose());
-        for (Button b : new Button[]{recordButton, switchButton, qualityButton, closeButton}) {
+        for (Button b : new Button[]{recordButton, switchButton, macroButton, qualityButton, closeButton}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMargins(dp(6), 0, dp(6), 0);
             bottom.addView(b, lp);
@@ -391,11 +424,13 @@ public class LiveCameraActivity extends AppCompatActivity {
         closeButton.setEnabled(!stopping || !finishAfterSave);
         if (presentation != null) presentation.setRecording(active && !stopping);
         if (link != null) link.setRecording(active && !stopping);
-        // 1080p／4K：只在經熱點送到能解 4K 的接收端時顯示；換畫質要重新綁定鏡頭，錄影中停用
-        boolean show4k = presentation == null && link != null && link.tvSupports4k();
-        qualityButton.setVisibility(show4k ? View.VISIBLE : View.GONE);
+        // 1080p／4K、微距：換了要重新綁定鏡頭，錄影中停用
+        qualityButton.setVisibility(cameraReady ? View.VISIBLE : View.GONE);
         qualityButton.setText(want4k ? "4K" : "1080p");
         qualityButton.setEnabled(cameraReady && !active && !stopping);
+        macroButton.setVisibility(cameraReady && hasBack ? View.VISIBLE : View.GONE);
+        macroButton.setText(macroOn ? "微距 開" : "微距");
+        macroButton.setEnabled(cameraReady && !active && !stopping);
         timerLine.setVisibility(active ? View.VISIBLE : View.GONE);
     }
 
@@ -462,22 +497,20 @@ public class LiveCameraActivity extends AppCompatActivity {
     }
 
     private void buildUseCases() {
-        preview = buildPreview();
-        recorder = new Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.FHD,
-                        FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)))
-                .setAspectRatio(AspectRatio.RATIO_16_9)
-                .build();
-        videoCapture = new VideoCapture.Builder<>(recorder).build();
+        previewUhd = desiredPreviewUhd();
+        recorderUhd = want4k;
+        checking4k = previewUhd;
+        preview = buildPreview(previewUhd);
+        videoCapture = buildVideoCapture(recorderUhd);
         applyRotation();
     }
 
     /**
      * 預覽（也是送電視的畫面）明確指定解析度（live-camera-4k D1）：預設 1920x1080，4K 時 3840x2160。
-     * CameraX 1.7 的 Preview 預設取最高可用解析度，不指定的話不一定是 1080p。錄影檔不受影響，維持 1080p。
+     * CameraX 1.7 的 Preview 預設取最高可用解析度，不指定的話不一定是 1080p。
      */
-    private Preview buildPreview() {
-        ResolutionStrategy strategy = want4k
+    private Preview buildPreview(boolean uhd) {
+        ResolutionStrategy strategy = uhd
                 ? new ResolutionStrategy(new android.util.Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER)
                 : new ResolutionStrategy(new android.util.Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER);
         ResolutionSelector selector = new ResolutionSelector.Builder()
@@ -489,52 +522,101 @@ public class LiveCameraActivity extends AppCompatActivity {
                 .build();
     }
 
-    private void toggleQuality() {
-        if (recording != null || stopping) return;
-        if (!want4k && !HotspotCameraLink.canEncode(3840, 2160, 30)) {
-            showHint(LiveCameraLogic.NO_4K_HINT);
-            return;
-        }
-        setQuality(!want4k);
+    /** 錄影檔：預設 1080p；選 4K 時 UHD（live-camera-uhd-macro D1；鏡頭不支援時 CameraX 自動取較低畫質）。 */
+    private VideoCapture<Recorder> buildVideoCapture(boolean uhd) {
+        Quality q = uhd ? Quality.UHD : Quality.FHD;
+        recorder = new Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q)))
+                .setAspectRatio(AspectRatio.RATIO_16_9)
+                .build();
+        return new VideoCapture.Builder<>(recorder).build();
     }
 
-    /** 換畫質：重建預覽並重新綁定鏡頭（錄影中不換）。 */
-    private void setQuality(boolean uhd) {
-        if (recording != null || stopping || want4k == uhd) return;
-        want4k = uhd;
-        checking4k = uhd;
-        if (!uhd) {
-            CharSequence hint = hintLine.getText();
-            if (!LiveCameraLogic.NO_4K_HINT.contentEquals(hint)) showHint("");
-        }
-        if (preview != null) {
+    /** 送電視的畫面要不要 4K：選了 4K、經熱點、接收端能解、手機能即時編碼，且這次還沒證實做不到。 */
+    private boolean desiredPreviewUhd() {
+        if (!want4k || streamUhdBlocked || presentation != null || link == null || !link.tvSupports4k()) return false;
+        if (phoneEncodes4k == null) phoneEncodes4k = HotspotCameraLink.canEncode(3840, 2160, 30);
+        return phoneEncodes4k;
+    }
+
+    /** 依目前的選擇與電視狀態，必要時重建預覽／錄影並重新綁定；錄影中不動，錄完再對齊。 */
+    private void reconcileUseCases() {
+        if (cameraProvider == null || preview == null || recording != null || stopping) return;
+        boolean wantPreview = desiredPreviewUhd();
+        boolean changed = false;
+        if (wantPreview != previewUhd) {
             preview.setSurfaceProvider(null);
-            preview = buildPreview();
+            previewUhd = wantPreview;
+            preview = buildPreview(previewUhd);
             currentProvider = null;
-            bindCamera();
+            checking4k = previewUhd;
+            changed = true;
         }
+        if (want4k != recorderUhd) {
+            recorderUhd = want4k;
+            videoCapture = buildVideoCapture(recorderUhd);
+            changed = true;
+        }
+        if (changed) bindCamera();
+    }
+
+    private void toggleQuality() {
+        if (recording != null || stopping) return;
+        if (want4k) {
+            want4k = false;
+            showHint("");
+        } else {
+            if (!supportsUhdRecording()) {
+                showHint(LiveCameraLogic.NO_4K_HINT);
+                return;
+            }
+            want4k = true;
+            streamUhdBlocked = false;
+            boolean linked = presentation == null && link.isConnected();
+            if (desiredPreviewUhd()) showHint("4K：錄影與送電視都是 3840×2160");
+            else if (linked && !link.tvSupports4k()) showHint("4K 錄影；電視接收端不支援 4K，仍送 1080p");
+            else if (linked) showHint("4K 錄影；此手機無法即時編碼 4K，電視仍送 1080p");
+            else showHint("4K 錄影");
+        }
+        reconcileUseCases();
         updateButtons();
     }
 
-    private void fallBackTo1080p() {
-        checking4k = false;
-        setQuality(false);
-        showHint(LiveCameraLogic.NO_4K_HINT);
+    /** 目前的鏡頭能不能錄 4K。 */
+    private boolean supportsUhdRecording() {
+        if (camera == null) return false;
+        try {
+            VideoCapabilities caps = Recorder.getVideoCapabilities(camera.getCameraInfo());
+            boolean ok = caps.isQualitySupported(Quality.UHD, DynamicRange.SDR);
+            Log.i(TAG, "可錄畫質 " + caps.getSupportedQualities(DynamicRange.SDR) + "，4K=" + ok);
+            return ok;
+        } catch (Exception e) {
+            Log.w(TAG, "查詢錄影畫質失敗", e);
+            return false;
+        }
     }
 
     private void bindCamera() {
         if (cameraProvider == null || preview == null || videoCapture == null) return;
-        CameraSelector selector = useFrontCamera ? CameraSelector.DEFAULT_FRONT_CAMERA : CameraSelector.DEFAULT_BACK_CAMERA;
         try {
             cameraProvider.unbindAll();
-            cameraProvider.bindToLifecycle(this, selector, preview, videoCapture);
+            camera = cameraProvider.bindToLifecycle(this, currentSelector(), preview, videoCapture);
+            applyFocusMode();
             link.setMirror(useFrontCamera);
             attachPreview();
-            if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            if (!hasPermission(Manifest.permission.RECORD_AUDIO) && hintLine.getText().length() == 0) {
                 showHint("未允許麥克風，錄影不會有聲音（可到系統設定允許 AVD 使用麥克風）");
             }
         } catch (Exception e) {
             Log.e(TAG, "綁定鏡頭失敗", e);
+            if (macroOn) {
+                // 微距鏡頭（實體鏡頭）綁不起來：改回一般後鏡頭
+                macroOn = false;
+                macroLens = null;
+                showHint("無法使用微距鏡頭（" + e.getMessage() + "），已改回主鏡頭");
+                bindCamera();
+                return;
+            }
             showHint("無法使用" + (useFrontCamera ? "前" : "後") + "鏡頭：" + e.getMessage());
         }
         updateButtons();
@@ -543,7 +625,138 @@ public class LiveCameraActivity extends AppCompatActivity {
     private void switchCamera() {
         if (recording != null || !hasBack || !hasFront) return;
         useFrontCamera = !useFrontCamera;
+        if (useFrontCamera && macroOn) {
+            macroOn = false;
+            macroLens = null;
+        }
         bindCamera();
+    }
+
+    // ---- 微距（live-camera-uhd-macro）----
+
+    /** 目前要綁定的鏡頭：前鏡頭、預設後鏡頭，或微距用的（實體）後鏡頭。 */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private CameraSelector currentSelector() {
+        if (useFrontCamera) return CameraSelector.DEFAULT_FRONT_CAMERA;
+        if (!macroOn || macroLens == null) return CameraSelector.DEFAULT_BACK_CAMERA;
+        final String id = macroLens.cameraId;
+        CameraSelector.Builder b = new CameraSelector.Builder()
+                .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                .addCameraFilter(infos -> {
+                    List<CameraInfo> out = new ArrayList<>();
+                    for (CameraInfo i : infos) {
+                        if (id.equals(cameraIdOf(i))) out.add(i);
+                    }
+                    return out;
+                });
+        if (macroLens.physicalId != null) b.setPhysicalCameraId(macroLens.physicalId);
+        return b.build();
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static String cameraIdOf(CameraInfo info) {
+        try {
+            return Camera2CameraInfo.from(info).getCameraId();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 微距鏡頭支援 CONTROL_AF_MODE_MACRO 時改用微距自動對焦；其他情況回到 CameraX 預設的連續對焦。 */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyFocusMode() {
+        if (camera == null) return;
+        try {
+            Camera2CameraControl control = Camera2CameraControl.from(camera.getCameraControl());
+            if (macroOn && macroLens != null && macroLens.macroAf) {
+                control.setCaptureRequestOptions(new CaptureRequestOptions.Builder()
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_MACRO)
+                        .build());
+            } else {
+                control.clearCaptureRequestOptions();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "設定對焦模式失敗", e);
+        }
+    }
+
+    /** 列出 App 看得到的後鏡頭（邏輯鏡頭與其底下的實體鏡頭）與對焦規格；小米常不開放輔助鏡頭給其他 App。 */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private String loadBackLenses() {
+        backLenses.clear();
+        String defaultId = null;
+        try {
+            List<CameraInfo> all = cameraProvider.getAvailableCameraInfos();
+            List<CameraInfo> def = CameraSelector.DEFAULT_BACK_CAMERA.filter(all);
+            if (!def.isEmpty()) defaultId = cameraIdOf(def.get(0));
+            for (CameraInfo info : all) {
+                if (info.getLensFacing() != CameraSelector.LENS_FACING_BACK) continue;
+                try {
+                    Camera2CameraInfo c2 = Camera2CameraInfo.from(info);
+                    backLenses.add(toLens(c2.getCameraId(), null, c2));
+                    Set<CameraInfo> physical = info.getPhysicalCameraInfos();
+                    if (physical.size() > 1) {
+                        for (CameraInfo p : physical) {
+                            Camera2CameraInfo pc = Camera2CameraInfo.from(p);
+                            backLenses.add(toLens(c2.getCameraId(), pc.getCameraId(), pc));
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "讀取鏡頭規格失敗", e);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "列出鏡頭失敗", e);
+        }
+        for (LiveCameraLogic.Lens l : backLenses) Log.i(TAG, "後鏡頭 " + LiveCameraLogic.describeLens(l));
+        return defaultId;
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static LiveCameraLogic.Lens toLens(String id, String physicalId, Camera2CameraInfo c) {
+        float[] focal = c.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        Float minFocus = c.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        int[] afModes = c.getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        android.util.Size pixels = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+        float f = 0;
+        if (focal != null) for (float v : focal) f = Math.max(f, v);
+        boolean macroAf = false;
+        if (afModes != null) for (int m : afModes) if (m == CameraMetadata.CONTROL_AF_MODE_MACRO) macroAf = true;
+        float mp = pixels == null ? 0 : pixels.getWidth() * (float) pixels.getHeight() / 1_000_000f;
+        return new LiveCameraLogic.Lens(id, physicalId, f, minFocus == null ? 0 : minFocus, macroAf, mp);
+    }
+
+    private void toggleMacro() {
+        if (recording != null || stopping || !hasBack) return;
+        if (macroOn) {
+            macroOn = false;
+            macroLens = null;
+            showHint("");
+            bindCamera();
+            return;
+        }
+        String defaultId = loadBackLenses();
+        StringBuilder list = new StringBuilder();
+        for (LiveCameraLogic.Lens l : backLenses) list.append("\n・").append(LiveCameraLogic.describeLens(l));
+        LiveCameraLogic.Lens best = LiveCameraLogic.pickMacroLens(backLenses);
+        if (best == null) {
+            showHint("找不到可對焦的後鏡頭，無法切換微距。App 看得到的後鏡頭：" + list);
+            return;
+        }
+        boolean dedicated = best.physicalId != null || !best.cameraId.equals(defaultId);
+        if (!dedicated && !best.macroAf) {
+            showHint("這支手機沒有開放微距鏡頭或微距對焦給其他 App；主鏡頭最近約 " + best.closestCm()
+                    + "cm，請保持這個距離以上。App 看得到的後鏡頭：" + list);
+            return;
+        }
+        macroOn = true;
+        macroLens = best;
+        useFrontCamera = false;
+        bindCamera();
+        if (macroOn) {
+            showHint((dedicated ? "微距：改用" + LiveCameraLogic.describeLens(best)
+                    : "微距：主鏡頭微距對焦，最近約 " + best.closestCm() + "cm") + "。App 看得到的後鏡頭：" + list);
+        }
     }
 
     /**
@@ -645,6 +858,7 @@ public class LiveCameraActivity extends AppCompatActivity {
             if (hintLine.getText().length() == 0) showHint(LiveCameraLogic.NO_DISPLAY_HINT);
         }
         attachPreview();
+        reconcileUseCases(); // 電視連上／斷線：送電視的畫面在 1080p／4K 之間切換
         updateStatusLine();
         updateButtons();
     }
@@ -776,7 +990,12 @@ public class LiveCameraActivity extends AppCompatActivity {
             showHint(LiveCameraLogic.finishMessage(error, recordingName));
             applyRotation();
             updateButtons();
-            if (finishAfterSave) finish();
+            if (finishAfterSave) {
+                finish();
+                return;
+            }
+            reconcileUseCases(); // 錄影中延後的畫質變更（例如電視中途連上或斷線）
+            updateButtons();
         }
     }
 
