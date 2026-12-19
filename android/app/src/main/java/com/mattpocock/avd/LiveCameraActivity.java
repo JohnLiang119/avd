@@ -351,6 +351,11 @@ public class LiveCameraActivity extends AppCompatActivity {
         timerLine.setVisibility(View.GONE);
         top.addView(timerLine);
         permissionButton = button("重新授權");
+        paint(permissionButton, COLOR_ACCENT);
+        // 這顆是 wrap_content，不能自動縮字
+        androidx.core.widget.TextViewCompat.setAutoSizeTextTypeWithDefaults(
+                permissionButton, androidx.core.widget.TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE);
+        permissionButton.setPadding(dp(20), dp(10), dp(20), dp(10));
         permissionButton.setVisibility(View.GONE);
         permissionButton.setOnClickListener(v -> requestCameraPermissionAgain());
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
@@ -364,10 +369,11 @@ public class LiveCameraActivity extends AppCompatActivity {
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER);
         bottom.setBackgroundColor(0x99000000);
-        bottom.setPadding(dp(12), dp(12), dp(12), dp(12));
-        recordButton = button("錄影");
+        bottom.setPadding(dp(8), dp(12), dp(8), dp(12));
+        recordButton = button("● 錄影");
+        paint(recordButton, COLOR_RECORD);
         recordButton.setOnClickListener(v -> toggleRecording());
-        switchButton = button("切換鏡頭");
+        switchButton = button("換鏡頭");
         switchButton.setOnClickListener(v -> switchCamera());
         qualityButton = button("1080p");
         qualityButton.setOnClickListener(v -> toggleQuality());
@@ -376,10 +382,12 @@ public class LiveCameraActivity extends AppCompatActivity {
         macroButton.setOnClickListener(v -> toggleMacro());
         macroButton.setVisibility(View.GONE);
         closeButton = button("結束");
+        paint(closeButton, COLOR_CLOSE);
         closeButton.setOnClickListener(v -> requestClose());
         for (Button b : new Button[]{recordButton, switchButton, macroButton, qualityButton, closeButton}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(dp(6), 0, dp(6), 0);
+            // 自動縮字需要固定的寬高：等寬、固定 48dp 高
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            lp.setMargins(dp(4), 0, dp(4), 0);
             bottom.addView(b, lp);
         }
         root.addView(bottom, new FrameLayout.LayoutParams(
@@ -390,7 +398,7 @@ public class LiveCameraActivity extends AppCompatActivity {
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             top.setPadding(dp(16) + bars.left, padTop + bars.top, dp(16) + bars.right, dp(12));
-            bottom.setPadding(dp(12) + bars.left, dp(12), dp(12) + bars.right, padBottom + bars.bottom);
+            bottom.setPadding(dp(8) + bars.left, dp(12), dp(8) + bars.right, padBottom + bars.bottom);
             return insets;
         });
 
@@ -406,19 +414,62 @@ public class LiveCameraActivity extends AppCompatActivity {
         return t;
     }
 
+    // 按鈕配色（圓角膠囊、白字）
+    private static final int COLOR_RECORD = 0xFFDC2626;   // 紅：錄影
+    private static final int COLOR_STOP = 0xFF7F1D1D;     // 深紅：停止
+    private static final int COLOR_NEUTRAL = 0xFF334155;  // 石板灰：一般
+    private static final int COLOR_MACRO_ON = 0xFF0D9488; // 青綠：微距開啟
+    private static final int COLOR_UHD = 0xFF4F46E5;      // 靛藍：4K
+    private static final int COLOR_CLOSE = 0xFF475569;    // 灰：結束
+    private static final int COLOR_ACCENT = 0xFF2563EB;   // 藍：重新授權
+
     private Button button(String label) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setSingleLine(true);
+        b.setGravity(Gravity.CENTER);
+        // 拿掉系統按鈕的最小尺寸、陰影與主題底色，改用自己的圓角底色
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setStateListAnimator(null);
+        b.setBackgroundTintList(null);
+        b.setPadding(dp(6), dp(12), dp(6), dp(12));
+        // 窄螢幕放五顆時字自動縮小，不換行
+        androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                b, 10, 15, 1, TypedValue.COMPLEX_UNIT_SP);
+        paint(b, COLOR_NEUTRAL);
         return b;
+    }
+
+    /** 圓角膠囊底色＋按下時的水波紋；停用時半透明。 */
+    private void paint(Button b, int color) {
+        Object tag = b.getTag();
+        if (tag instanceof Integer && (Integer) tag == color) return;
+        b.setTag(color);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setShape(GradientDrawable.RECTANGLE);
+        shape.setCornerRadius(dp(24));
+        shape.setColor(color);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x55FFFFFF), shape, null));
+    }
+
+    private static void dim(Button b) {
+        b.setAlpha(b.isEnabled() ? 1f : 0.4f);
     }
 
     private void updateButtons() {
         boolean cameraReady = videoCapture != null;
         boolean active = recording != null;
         recordButton.setEnabled(cameraReady && !stopping);
-        recordButton.setText(stopping ? "存檔中…" : active ? "停止" : "錄影");
+        recordButton.setText(stopping ? "存檔中…" : active ? "■ 停止" : "● 錄影");
+        paint(recordButton, active || stopping ? COLOR_STOP : COLOR_RECORD);
         // 錄影中停用切換鏡頭（design.md D8）
         switchButton.setEnabled(cameraReady && !active && !stopping && hasBack && hasFront);
         closeButton.setEnabled(!stopping || !finishAfterSave);
@@ -429,8 +480,11 @@ public class LiveCameraActivity extends AppCompatActivity {
         qualityButton.setText(want4k ? "4K" : "1080p");
         qualityButton.setEnabled(cameraReady && !active && !stopping);
         macroButton.setVisibility(cameraReady && hasBack ? View.VISIBLE : View.GONE);
-        macroButton.setText(macroOn ? "微距 開" : "微距");
+        macroButton.setText(macroOn ? "微距 ✓" : "微距");
         macroButton.setEnabled(cameraReady && !active && !stopping);
+        paint(qualityButton, want4k ? COLOR_UHD : COLOR_NEUTRAL);
+        paint(macroButton, macroOn ? COLOR_MACRO_ON : COLOR_NEUTRAL);
+        for (Button b : new Button[]{recordButton, switchButton, macroButton, qualityButton, closeButton}) dim(b);
         timerLine.setVisibility(active ? View.VISIBLE : View.GONE);
     }
 
