@@ -61,6 +61,8 @@ public class LiveCameraLogicTest {
         assertEquals("電視：Xiaomi TV 1920×1080", describeDisplay("Xiaomi TV", 1920, 1080));
         assertEquals("電視：外接螢幕 1280×720", describeDisplay("  ", 1280, 720));
         assertEquals("電視：外接螢幕", describeDisplay(null, 0, 0));
+        assertEquals("電視：MiTV-MSSP3 1920×1080（熱點）", describeLink("MiTV-MSSP3", 1920, 1080));
+        assertEquals("電視：AVD 鏡頭接收（熱點）", describeLink("", 0, 0));
     }
 
     @Test

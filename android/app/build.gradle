@@ -7,8 +7,8 @@ android {
         applicationId "com.mattpocock.avd"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 202
-        versionName "1.0.165"
+        versionCode 203
+        versionName "1.0.166"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -35,6 +35,12 @@ android {
             signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    sourceSets {
+        main {
+            // 即時鏡頭經熱點傳到電視的封包格式，與電視端「AVD 鏡頭接收」共用（OpenSpec live-camera-hotspot D2）
+            java.srcDirs += '../camstream/src/main/java'
         }
     }
     packagingOptions {

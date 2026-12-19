@@ -1,0 +1,598 @@
+package com.mattpocock.avd;
+
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.util.Size;
+import android.view.Surface;
+
+import androidx.annotation.NonNull;
+import androidx.camera.core.Preview;
+import androidx.camera.core.SurfaceRequest;
+import androidx.core.content.ContextCompat;
+
+import com.mattpocock.avd.camstream.CamStream;
+
+import org.json.JSONObject;
+
+import java.io.BufferedOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * 即時鏡頭經熱點傳到電視上的「AVD 鏡頭接收」（OpenSpec live-camera-hotspot）。
+ *
+ * <ul>
+ *   <li>尋找接收端（design.md D5）：先試上次投放影片的電視，再掃描本機各網路介面的 /24 網段；未連上時每 3 秒重試。</li>
+ *   <li>編碼（D3）：CameraX Preview 的畫面直接送進 MediaCodec 的輸入 Surface，H.264 Baseline、每秒一個關鍵影格。</li>
+ *   <li>送出（D3）：單一寫入執行緒；佇列積壓時丟掉舊影格並要求新的關鍵影格，不累積延遲。</li>
+ * </ul>
+ *
+ * 所有 {@link Listener} 回呼都在主執行緒。
+ */
+final class HotspotCameraLink {
+
+    private static final String TAG = "HotspotCamera";
+    private static final int CONNECT_TIMEOUT_MS = 400;
+    private static final int HELLO_TIMEOUT_MS = 1500;
+    private static final int RETRY_MS = 3000;
+    private static final int PING_MS = 1000;
+    private static final int MAX_QUEUED_FRAMES = 15; // 約 0.5 秒
+    private static final long MAX_QUEUED_BYTES = 2L * 1024 * 1024;
+
+    interface Listener {
+        void onLinkConnected(String name, int width, int height);
+
+        /** 已連上的電視端中斷（電視按返回、關機或網路斷線）；手機自己 stop() 不會呼叫。 */
+        void onLinkDisconnected(String reason);
+    }
+
+    /** 佇列中的一則訊息。 */
+    private static final class Out {
+        final int type;
+        final byte[] payload;
+        final boolean keyFrame;
+
+        Out(int type, byte[] payload, boolean keyFrame) {
+            this.type = type;
+            this.payload = payload;
+            this.keyFrame = keyFrame;
+        }
+    }
+
+    private final Listener listener;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final android.content.Context context;
+
+    private volatile String hintHost;
+    private volatile boolean running;
+    private volatile Socket socket;
+    private volatile boolean connected;
+    private volatile String tvName = "";
+    private volatile int tvWidth;
+    private volatile int tvHeight;
+    private Thread discoveryThread;
+
+    /** 每次連線一個新的佇列，舊連線收尾時不會搶到新連線的訊息。 */
+    private volatile LinkedBlockingDeque<Out> queue = new LinkedBlockingDeque<>();
+    private long queuedBytes;
+    private int queuedFrames;
+    private boolean needKeyFrame;
+    private final Object queueLock = new Object();
+
+    private volatile boolean mirror;
+    private volatile boolean recording;
+    private volatile int rotationDegrees;
+    private volatile Size encodeSize;
+    private volatile byte[] codecConfig;
+    private volatile Encoder encoder;
+
+    HotspotCameraLink(android.content.Context context, Listener listener) {
+        this.context = context.getApplicationContext();
+        this.listener = listener;
+    }
+
+    void setHintHost(String host) {
+        hintHost = host == null || host.trim().isEmpty() ? null : host.trim();
+    }
+
+    boolean isConnected() {
+        return connected;
+    }
+
+    String tvName() {
+        return tvName;
+    }
+
+    int tvWidth() {
+        return tvWidth;
+    }
+
+    int tvHeight() {
+        return tvHeight;
+    }
+
+    /** 開始尋找接收端（已在找或已連上時不重複）。 */
+    synchronized void start() {
+        if (running) return;
+        running = true;
+        discoveryThread = new Thread(this::discoveryLoop, "avd-hotspot-discovery");
+        discoveryThread.start();
+    }
+
+    /** 結束：通知電視（BYE）並關閉連線，電視會收起畫面。 */
+    synchronized void stop() {
+        running = false;
+        if (discoveryThread != null) discoveryThread.interrupt();
+        discoveryThread = null;
+        Socket s = socket;
+        if (s != null && connected) {
+            // 盡量讓 BYE 送出去，再關閉
+            enqueue(new Out(CamStream.TYPE_BYE, new byte[0], false));
+            new Thread(() -> {
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException ignored) {
+                }
+                closeSocket(s);
+            }, "avd-hotspot-close").start();
+        } else {
+            closeSocket(s);
+        }
+        connected = false;
+        socket = null;
+    }
+
+    void setMirror(boolean value) {
+        mirror = value;
+        sendFormat();
+    }
+
+    void setRecording(boolean value) {
+        if (recording == value) return;
+        recording = value;
+        sendState();
+    }
+
+    // ---- 尋找與連線 ----
+
+    private void discoveryLoop() {
+        while (running) {
+            if (!connected) {
+                Probe found = findReceiver();
+                if (found != null && running) {
+                    onConnected(found);
+                } else if (found != null) {
+                    closeSocket(found.socket);
+                }
+            }
+            try {
+                Thread.sleep(RETRY_MS);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private static final class Probe {
+        final Socket socket;
+        final JSONObject hello;
+
+        Probe(Socket socket, JSONObject hello) {
+            this.socket = socket;
+            this.hello = hello;
+        }
+    }
+
+    private Probe findReceiver() {
+        String hint = hintHost;
+        if (hint != null) {
+            Probe p = probe(hint);
+            if (p != null) return p;
+        }
+        List<String> candidates = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        if (hint != null) seen.add(hint);
+        for (String own : localLanAddresses()) {
+            for (String c : CamStream.subnetCandidates(own)) {
+                if (seen.add(c)) candidates.add(c);
+            }
+        }
+        if (candidates.isEmpty()) return null;
+        ExecutorService pool = Executors.newFixedThreadPool(32);
+        ExecutorCompletionService<Probe> ecs = new ExecutorCompletionService<>(pool);
+        final AtomicBoolean done = new AtomicBoolean(false);
+        List<Future<Probe>> futures = new ArrayList<>();
+        for (final String host : candidates) {
+            futures.add(ecs.submit(() -> done.get() || !running ? null : probe(host)));
+        }
+        Probe winner = null;
+        try {
+            for (int i = 0; i < futures.size(); i++) {
+                Probe p = ecs.take().get();
+                if (p == null) continue;
+                if (winner == null) {
+                    winner = p;
+                    done.set(true);
+                } else {
+                    closeSocket(p.socket);
+                }
+            }
+        } catch (Exception e) {
+            // 被中斷（離開畫面）：收掉已找到的
+            if (winner != null) closeSocket(winner.socket);
+            winner = null;
+        } finally {
+            pool.shutdownNow();
+        }
+        return winner;
+    }
+
+    /** 連線並交握；不是接收端就回傳 null。 */
+    private Probe probe(String host) {
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress(host, CamStream.PORT), CONNECT_TIMEOUT_MS);
+            s.setTcpNoDelay(true);
+            s.setSoTimeout(HELLO_TIMEOUT_MS);
+            CamStream.writeMagic(s.getOutputStream());
+            JSONObject hello = new JSONObject(CamStream.readHello(s.getInputStream()));
+            if (!"avd-tv-receiver".equals(hello.optString("app"))) {
+                closeSocket(s);
+                return null;
+            }
+            s.setSoTimeout(0);
+            return new Probe(s, hello);
+        } catch (Exception e) {
+            closeSocket(s);
+            return null;
+        }
+    }
+
+    /** 本機的區網 IPv4（略過行動網路、VPN 等介面，只取 /16～/30 的網段）。 */
+    private static List<String> localLanAddresses() {
+        List<String> out = new ArrayList<>();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                try {
+                    if (!ni.isUp() || ni.isLoopback()) continue;
+                } catch (Exception e) {
+                    continue;
+                }
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase(Locale.ROOT);
+                if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")
+                        || name.startsWith("tun") || name.startsWith("dummy") || name.startsWith("clat")
+                        || name.startsWith("v4-")) {
+                    continue;
+                }
+                for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    InetAddress a = ia.getAddress();
+                    int prefix = ia.getNetworkPrefixLength();
+                    if (a instanceof Inet4Address && a.isSiteLocalAddress() && prefix >= 16 && prefix <= 30) {
+                        out.add(a.getHostAddress());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "列舉網路介面失敗", e);
+        }
+        return out;
+    }
+
+    private void onConnected(Probe p) {
+        socket = p.socket;
+        tvName = p.hello.optString("name", "");
+        tvWidth = p.hello.optInt("width");
+        tvHeight = p.hello.optInt("height");
+        final LinkedBlockingDeque<Out> q = new LinkedBlockingDeque<>();
+        synchronized (queueLock) {
+            queue = q;
+            queuedBytes = 0;
+            queuedFrames = 0;
+            needKeyFrame = true; // 電視要從關鍵影格開始解
+        }
+        connected = true;
+        sendFormat();
+        byte[] config = codecConfig;
+        if (config != null) enqueue(new Out(CamStream.TYPE_CONFIG, config, false));
+        requestKeyFrame();
+        Log.i(TAG, "已連上電視接收端：" + tvName + " " + p.socket.getInetAddress());
+        new Thread(() -> writerLoop(p.socket, q), "avd-hotspot-writer").start();
+        new Thread(() -> watchLoop(p.socket), "avd-hotspot-watch").start();
+        sendState();
+        main.post(() -> listener.onLinkConnected(tvName, tvWidth, tvHeight));
+    }
+
+    /** 電視不會再送資料；讀到結尾或錯誤代表電視端關閉了連線。 */
+    private void watchLoop(Socket s) {
+        try {
+            InputStream in = s.getInputStream();
+            while (in.read() >= 0) {
+                // 忽略
+            }
+        } catch (IOException ignored) {
+        }
+        onDisconnected(s, "電視端已離開");
+    }
+
+    /** 送到結束為止：送出 BYE（手機結束）或連線關閉。 */
+    private void writerLoop(Socket s, LinkedBlockingDeque<Out> q) {
+        try {
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 256 * 1024));
+            while (!s.isClosed()) {
+                Out o = q.pollFirst(PING_MS, TimeUnit.MILLISECONDS);
+                if (o == null) {
+                    CamStream.writeMessage(out, CamStream.TYPE_PING, null);
+                    out.flush();
+                    continue;
+                }
+                synchronized (queueLock) {
+                    if (queue == q) {
+                        queuedBytes -= o.payload.length;
+                        if (o.type == CamStream.TYPE_FRAME) queuedFrames--;
+                    }
+                }
+                CamStream.writeMessage(out, o.type, o.payload);
+                if (q.isEmpty()) out.flush();
+                if (o.type == CamStream.TYPE_BYE) {
+                    out.flush();
+                    return;
+                }
+            }
+        } catch (Exception e) {
+            onDisconnected(s, "連線中斷");
+        }
+    }
+
+    private void onDisconnected(Socket s, String reason) {
+        synchronized (this) {
+            if (socket != s || !connected) return;
+            connected = false;
+            socket = null;
+        }
+        closeSocket(s);
+        Log.i(TAG, "電視接收端中斷：" + reason);
+        main.post(() -> listener.onLinkDisconnected(reason));
+    }
+
+    private static void closeSocket(Socket s) {
+        if (s == null) return;
+        try {
+            s.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    // ---- 送出佇列 ----
+
+    private void enqueue(Out o) {
+        if (!connected) return;
+        synchronized (queueLock) {
+            if (o.type == CamStream.TYPE_FRAME) {
+                if (needKeyFrame && !o.keyFrame) return;
+                if (queuedFrames >= MAX_QUEUED_FRAMES || queuedBytes + o.payload.length > MAX_QUEUED_BYTES) {
+                    dropQueuedFramesLocked();
+                    if (!o.keyFrame) {
+                        needKeyFrame = true;
+                        requestKeyFrame();
+                        return;
+                    }
+                }
+                if (o.keyFrame) needKeyFrame = false;
+                queuedFrames++;
+            }
+            queuedBytes += o.payload.length;
+            queue.offerLast(o);
+        }
+    }
+
+    /** 丟掉佇列中尚未送出的影格（保留格式、設定等控制訊息）。 */
+    private void dropQueuedFramesLocked() {
+        Iterator<Out> it = queue.iterator();
+        int dropped = 0;
+        while (it.hasNext()) {
+            Out o = it.next();
+            if (o.type == CamStream.TYPE_FRAME) {
+                it.remove();
+                queuedBytes -= o.payload.length;
+                queuedFrames--;
+                dropped++;
+            }
+        }
+        if (dropped > 0) Log.d(TAG, "網路壅塞，丟掉 " + dropped + " 格");
+    }
+
+    private void requestKeyFrame() {
+        Encoder e = encoder;
+        if (e != null) e.requestKeyFrame();
+    }
+
+    private void sendFormat() {
+        Size size = encodeSize;
+        if (size == null) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("width", size.getWidth());
+            o.put("height", size.getHeight());
+            o.put("rotation", rotationDegrees);
+            o.put("mirror", mirror);
+            enqueue(new Out(CamStream.TYPE_FORMAT, o.toString().getBytes(StandardCharsets.UTF_8), false));
+        } catch (Exception e) {
+            Log.w(TAG, "送出格式失敗", e);
+        }
+    }
+
+    private void sendState() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("recording", recording);
+            enqueue(new Out(CamStream.TYPE_STATE, o.toString().getBytes(StandardCharsets.UTF_8), false));
+        } catch (Exception e) {
+            Log.w(TAG, "送出狀態失敗", e);
+        }
+    }
+
+    // ---- 編碼 ----
+
+    /** 給 CameraX Preview 的 SurfaceProvider：畫面送進硬體編碼器。 */
+    Preview.SurfaceProvider surfaceProvider() {
+        return this::onSurfaceRequested;
+    }
+
+    private void onSurfaceRequested(@NonNull SurfaceRequest request) {
+        Size size = request.getResolution();
+        final Encoder e;
+        try {
+            e = new Encoder(size.getWidth(), size.getHeight());
+        } catch (Exception ex) {
+            Log.e(TAG, "無法建立編碼器", ex);
+            request.willNotProvideSurface();
+            return;
+        }
+        Encoder old = encoder;
+        encoder = e;
+        if (old != null) old.release();
+        encodeSize = size;
+        codecConfig = null;
+        request.setTransformationInfoListener(ContextCompat.getMainExecutor(context), info -> {
+            rotationDegrees = info.getRotationDegrees();
+            sendFormat();
+        });
+        sendFormat();
+        e.start();
+        request.provideSurface(e.inputSurface, ContextCompat.getMainExecutor(context), result -> {
+            e.release();
+            if (encoder == e) encoder = null;
+        });
+    }
+
+    /** 一個硬體編碼器：輸入是 Surface，輸出（SPS/PPS 與影格）送進佇列。 */
+    private final class Encoder {
+        final MediaCodec codec;
+        final Surface inputSurface;
+        private final AtomicBoolean released = new AtomicBoolean(false);
+        private Thread drain;
+
+        Encoder(int width, int height) throws IOException {
+            MediaCodec c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            try {
+                configure(c, width, height, true);
+            } catch (Exception first) {
+                // 有些編碼器不接受指定 Baseline／等級，改用預設值
+                Log.w(TAG, "編碼器不接受 Baseline 設定，改用預設", first);
+                c.reset();
+                configure(c, width, height, false);
+            }
+            codec = c;
+            inputSurface = c.createInputSurface();
+        }
+
+        private void configure(MediaCodec c, int width, int height, boolean baseline) {
+            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, CamStream.bitrateFor(width, height));
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
+            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) f.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) f.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
+            if (baseline) {
+                f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+                f.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41);
+            }
+            c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        }
+
+        void start() {
+            codec.start();
+            drain = new Thread(this::drainLoop, "avd-hotspot-encoder");
+            drain.start();
+        }
+
+        void requestKeyFrame() {
+            if (released.get()) return;
+            try {
+                Bundle b = new Bundle();
+                b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                codec.setParameters(b);
+            } catch (Exception ignored) {
+            }
+        }
+
+        private void drainLoop() {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            byte[] buf = new byte[0];
+            while (!released.get()) {
+                int index;
+                try {
+                    index = codec.dequeueOutputBuffer(info, 10_000);
+                } catch (Exception e) {
+                    return;
+                }
+                if (index < 0) continue;
+                try {
+                    ByteBuffer out = codec.getOutputBuffer(index);
+                    if (out != null && info.size > 0) {
+                        if (buf.length < info.size) buf = new byte[info.size];
+                        out.position(info.offset);
+                        out.get(buf, 0, info.size);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                            byte[] config = java.util.Arrays.copyOf(buf, info.size);
+                            codecConfig = config;
+                            sendFormat();
+                            enqueue(new Out(CamStream.TYPE_CONFIG, config, false));
+                        } else {
+                            boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                            enqueue(new Out(CamStream.TYPE_FRAME,
+                                    CamStream.encodeFrame(key, info.presentationTimeUs, buf, 0, info.size), key));
+                        }
+                    }
+                    codec.releaseOutputBuffer(index, false);
+                } catch (Exception e) {
+                    if (!released.get()) Log.w(TAG, "讀取編碼輸出失敗", e);
+                    return;
+                }
+            }
+        }
+
+        void release() {
+            if (!released.compareAndSet(false, true)) return;
+            try {
+                codec.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                codec.release();
+            } catch (Exception ignored) {
+            }
+            inputSurface.release();
+        }
+    }
+}

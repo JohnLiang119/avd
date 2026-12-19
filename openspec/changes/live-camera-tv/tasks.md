@@ -18,6 +18,6 @@
 - [x] 4.1 `release.yml` 加跑 `testDebugUnitTest`。
 - [x] 4.2 本機：`testDebugUnitTest`（191 項）＋`assembleDebug`、`npm test`、`vue-tsc`、`npm run build`；lint 無新增錯誤。
 - [ ] 4.2b 模擬第二螢幕（overlay_display_devices）：本雲端環境沒有 KVM，無法執行模擬器，未測。
-- [ ] 4.3 雲端 workflow_dispatch：單元測試與 assembleDebug、MSI 編譯成功。
+- [x] 4.3 雲端 workflow_dispatch：單元測試與 assembleDebug、MSI 編譯成功。
 - [ ] 4.4 進版、PR、合併、確認 Release。
 - [ ] 4.5 實機：投屏連上後電視只顯示鏡頭畫面；橫拿填滿、直拿正且留黑邊；錄影方向；電視中斷時錄影不中斷；錄影檔出現在清單並可播放、投放；權限拒絕不閃退。

@@ -24,10 +24,17 @@ final class LiveCameraLogic {
     static final int HYSTERESIS_DEGREES = 10;
 
     static final String NO_DISPLAY_STATUS = "電視：未連線";
-    static final String NO_DISPLAY_HINT = "請先從控制中心按「投屏」連上 Android TV";
+    static final String NO_DISPLAY_HINT = "請在電視上開啟「AVD 鏡頭接收」（經熱點，不必投屏），或從控制中心按「投屏」連上 Android TV";
     static final String TV_LOST_WHILE_RECORDING = "電視已中斷，錄影繼續";
 
     private LiveCameraLogic() {}
+
+    /** 經熱點連上電視接收端時的狀態列文字（OpenSpec live-camera-hotspot）。 */
+    static String describeLink(String name, int width, int height) {
+        String n = name == null || name.trim().isEmpty() ? "AVD 鏡頭接收" : name.trim();
+        if (width > 0 && height > 0) return "電視：" + n + " " + width + "×" + height + "（熱點）";
+        return "電視：" + n + "（熱點）";
+    }
 
     /**
      * 方向感測器角度（0＝手機直立、順時針增加）換成鏡頭的 targetRotation。

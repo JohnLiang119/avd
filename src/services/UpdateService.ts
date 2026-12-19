@@ -131,8 +131,9 @@ export const UpdateService = {
         targetAsset = assets.find(a => a.name?.toLowerCase().endsWith('.msi')) ||
                       assets.find(a => a.name?.toLowerCase().endsWith('.exe'));
       } else {
-        // Android: 找 .apk
-        targetAsset = assets.find(a => a.name?.toLowerCase().endsWith('.apk'));
+        // Android: 找 AVD 本身的 .apk（不會選到電視接收端 TVReceiver_*.apk）
+        const apk = pickApkAsset(assets);
+        targetAsset = apk ? { name: apk.name, browser_download_url: apk.url } : null;
       }
 
       const downloadUrl = targetAsset ? targetAsset.browser_download_url : (release.html_url || '');

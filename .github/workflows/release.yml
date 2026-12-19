@@ -119,8 +119,12 @@ jobs:
             fi
             cp "$apk" "dist/$dest"
           done
+          test -n "$(ls dist/AVD_*.apk 2>/dev/null)" || { echo "::error::找不到編譯出的 APK"; exit 1; }
+          # 電視用的「AVD 鏡頭接收」（live-camera-hotspot D7）：同版號、同簽章，名稱不以 AVD_ 開頭，手機更新檢查不會選到
+          receiver=android/tvreceiver/build/outputs/apk/debug/tvreceiver-debug.apk
+          test -f "$receiver" || { echo "::error::找不到電視接收端 APK"; exit 1; }
+          cp "$receiver" "dist/TVReceiver_${VERSION}.apk"
           ls -l dist
-          test -n "$(ls dist/*.apk 2>/dev/null)" || { echo "::error::找不到編譯出的 APK"; exit 1; }
       - name: 確認簽章與歷來發布版相同（否則使用者無法覆蓋安裝）
         shell: bash
         env:
@@ -220,5 +224,11 @@ jobs:
             gh release upload "$TAG" dist/* --clobber
           else
             # --target 讓 gh 在合併後的 commit 上建立標籤；以 GITHUB_TOKEN 建立的標籤不會再觸發工作流程
-            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "v$VERSION 官方發布" --notes-file notes.txt --latest
+            # 先只附 AVD 安裝檔與 MSI（舊版 App 的更新檢查取第一個 .apk），建立後再附電視接收端
+            shopt -s nullglob
+            main_files=()
+            for f in dist/*; do [[ "$(basename "$f")" == TVReceiver_* ]] || main_files+=("$f"); done
+            gh release create "$TAG" "${main_files[@]}" --target "$GITHUB_SHA" --title "v$VERSION 官方發布" --notes-file notes.txt --latest
+            receivers=(dist/TVReceiver_*.apk)
+            if (( ${#receivers[@]} )); then gh release upload "$TAG" "${receivers[@]}"; fi
           fi

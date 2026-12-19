@@ -82,6 +82,8 @@ public class LiveCameraActivity extends AppCompatActivity {
     private static final String TAG = "LiveCamera";
     /** 結果：本次存好的錄影檔數，前端據此重新整理錄影檔清單。 */
     static final String EXTRA_SAVED_COUNT = "savedCount";
+    /** 參數：上次投放影片用的電視位址，經熱點尋找接收端時先試它（live-camera-hotspot D5）。 */
+    static final String EXTRA_TV_HOST = "tvHost";
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -117,6 +119,11 @@ public class LiveCameraActivity extends AppCompatActivity {
     private int physicalRotation = LiveCameraLogic.ROTATION_0;
 
     private TvPresentation presentation;
+    /** 經熱點送到電視上的「AVD 鏡頭接收」（live-camera-hotspot）；投屏優先。 */
+    private HotspotCameraLink link;
+    private Preview.SurfaceProvider linkProvider;
+    /** 目前接在 Preview 上的 SurfaceProvider；相同就不重設，避免畫面重新開始。 */
+    private Preview.SurfaceProvider currentProvider;
     /** onStart～onStop 之間；只有畫面在前景時才把鏡頭畫面放到電視。 */
     private boolean started;
 
@@ -147,6 +154,25 @@ public class LiveCameraActivity extends AppCompatActivity {
         setResult(RESULT_OK, new Intent().putExtra(EXTRA_SAVED_COUNT, 0));
 
         displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        link = new HotspotCameraLink(this, new HotspotCameraLink.Listener() {
+            @Override
+            public void onLinkConnected(String name, int width, int height) {
+                if (presentation != null || !started) {
+                    link.stop();
+                    return;
+                }
+                Log.i(TAG, "鏡頭畫面經熱點送到電視：" + name);
+                refreshDisplay();
+            }
+
+            @Override
+            public void onLinkDisconnected(String reason) {
+                if (presentation == null) onTvLost();
+                refreshDisplay();
+            }
+        });
+        link.setHintHost(getIntent().getStringExtra(EXTRA_TV_HOST));
+        linkProvider = link.surfaceProvider();
         orientationListener = new OrientationEventListener(this) {
             @Override
             public void onOrientationChanged(int orientation) {
@@ -195,12 +221,15 @@ public class LiveCameraActivity extends AppCompatActivity {
         displayManager.unregisterDisplayListener(displayListener);
         orientationListener.disable();
         dismissPresentation();
+        link.stop(); // 電視收起畫面（BYE）
+        attachPreview();
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
         dismissPresentation();
+        link.stop();
         if (recording != null) {
             try {
                 recording.stop();
@@ -320,6 +349,7 @@ public class LiveCameraActivity extends AppCompatActivity {
         switchButton.setEnabled(cameraReady && !active && !stopping && hasBack && hasFront);
         closeButton.setEnabled(!stopping || !finishAfterSave);
         if (presentation != null) presentation.setRecording(active && !stopping);
+        if (link != null) link.setRecording(active && !stopping);
         timerLine.setVisibility(active ? View.VISIBLE : View.GONE);
     }
 
@@ -407,6 +437,7 @@ public class LiveCameraActivity extends AppCompatActivity {
         try {
             cameraProvider.unbindAll();
             cameraProvider.bindToLifecycle(this, selector, preview, videoCapture);
+            link.setMirror(useFrontCamera);
             attachPreview();
             if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
                 showHint("未允許麥克風，錄影不會有聲音（可到系統設定允許 AVD 使用麥克風）");
@@ -430,7 +461,7 @@ public class LiveCameraActivity extends AppCompatActivity {
      */
     private void applyRotation() {
         if (preview != null) {
-            preview.setTargetRotation(presentation != null ? toSurfaceRotation(physicalRotation) : phoneDisplayRotation());
+            preview.setTargetRotation(onTv() ? toSurfaceRotation(physicalRotation) : phoneDisplayRotation());
         }
         if (videoCapture != null && recording == null) videoCapture.setTargetRotation(toSurfaceRotation(physicalRotation));
     }
@@ -451,18 +482,29 @@ public class LiveCameraActivity extends AppCompatActivity {
         return d == null ? Surface.ROTATION_0 : d.getRotation();
     }
 
-    /** 預覽接到電視或手機（design.md D2）。換 SurfaceProvider 不影響錄影。 */
+    /** 鏡頭畫面目前在電視上（投屏或經熱點）。 */
+    private boolean onTv() {
+        return presentation != null || (link != null && link.isConnected());
+    }
+
+    /** 預覽接到電視（投屏優先，其次經熱點）或手機（design.md D2）。換 SurfaceProvider 不影響錄影。 */
     private void attachPreview() {
         if (preview == null) return;
         applyRotation();
+        Preview.SurfaceProvider target;
         if (presentation != null) {
-            preview.setSurfaceProvider(presentation.previewView.getSurfaceProvider());
-            phonePreview.setVisibility(View.INVISIBLE);
-            tvNotice.setVisibility(View.VISIBLE);
+            target = presentation.previewView.getSurfaceProvider();
+        } else if (link != null && link.isConnected()) {
+            target = linkProvider;
         } else {
-            phonePreview.setVisibility(View.VISIBLE);
-            tvNotice.setVisibility(View.GONE);
-            preview.setSurfaceProvider(phonePreview.getSurfaceProvider());
+            target = phonePreview.getSurfaceProvider();
+        }
+        boolean tv = target != phonePreview.getSurfaceProvider();
+        phonePreview.setVisibility(tv ? View.INVISIBLE : View.VISIBLE);
+        tvNotice.setVisibility(tv ? View.VISIBLE : View.GONE);
+        if (target != currentProvider) {
+            currentProvider = target;
+            preview.setSurfaceProvider(target);
         }
     }
 
@@ -490,11 +532,18 @@ public class LiveCameraActivity extends AppCompatActivity {
             if (tv == null) onTvLost();
         }
         if (tv != null && presentation == null && started) showPresentation(tv);
-        if (presentation != null) {
-            Display d = presentation.getDisplay();
-            android.graphics.Point size = new android.graphics.Point();
-            d.getRealSize(size);
-            statusLine.setText(LiveCameraLogic.describeDisplay(d.getName(), size.x, size.y));
+        // 投屏優先；沒有投屏時經熱點尋找電視上的「AVD 鏡頭接收」
+        if (presentation != null) link.stop();
+        else if (started) link.start();
+        if (presentation != null || link.isConnected()) {
+            if (presentation != null) {
+                Display d = presentation.getDisplay();
+                android.graphics.Point size = new android.graphics.Point();
+                d.getRealSize(size);
+                statusLine.setText(LiveCameraLogic.describeDisplay(d.getName(), size.x, size.y));
+            } else {
+                statusLine.setText(LiveCameraLogic.describeLink(link.tvName(), link.tvWidth(), link.tvHeight()));
+            }
             CharSequence hint = hintLine.getText();
             if (LiveCameraLogic.NO_DISPLAY_HINT.contentEquals(hint)
                     || LiveCameraLogic.TV_LOST_WHILE_RECORDING.contentEquals(hint)) {
