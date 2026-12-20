@@ -75,6 +75,7 @@ public class ReceiverService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Log.i(TAG, "TVReceiver 版本 " + BuildConfigHolder.versionLabel(this)); // screen-mirror-av-sync D6
         goForeground();
         try {
             memMonitor = new MemMonitor(this);
@@ -279,6 +280,18 @@ public class ReceiverService extends Service {
                 return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
             } catch (Exception e) {
                 return "";
+            }
+        }
+
+        /** 「1.0.173（版本碼 210）」這種格式；取自安裝的套件資訊，不寫死。 */
+        @SuppressWarnings("deprecation")
+        static String versionLabel(Context c) {
+            try {
+                android.content.pm.PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+                long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
+                return info.versionName + "（版本碼 " + code + "）";
+            } catch (Exception e) {
+                return "（無法取得版本）";
             }
         }
     }

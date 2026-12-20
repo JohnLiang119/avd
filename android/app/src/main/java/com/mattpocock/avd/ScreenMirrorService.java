@@ -8,12 +8,14 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Point;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.AudioManager;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -36,6 +38,7 @@ import org.json.JSONObject;
  *   <li>D3：送出尺寸依內容方向縮到 1920×1080 以內；手機轉向、分享內容大小改變時重建編碼器。</li>
  *   <li>D4：前景服務（mediaProjection），通知列有「停止」；狀態以 JSON 推給前端。</li>
  *   <li>screen-mirror-audio D2：連上支援聲音的接收端時同時擷取手機播放的聲音；無法擷取時只投畫面並註明原因。</li>
+ *   <li>screen-mirror-av-sync D5：聲音送到電視時可把手機媒體音量設為 0，結束時還原（使用者自己調過就不蓋回）。</li>
  * </ul>
  */
 public class ScreenMirrorService extends Service implements HotspotCameraLink.Listener {
@@ -47,6 +50,13 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     private static final String EXTRA_RESULT_CODE = "resultCode";
     private static final String EXTRA_DATA = "data";
     private static final String EXTRA_TV_HOST = "tvHost";
+    private static final String EXTRA_MUTE_PHONE = "mutePhone";
+    private static final String ACTION_SET_MUTE = "com.mattpocock.avd.SCREEN_MIRROR_SET_MUTE";
+    private static final String PREFS = "screen_mirror";
+    /** 靜音前的媒體音量；有值代表手機目前是被我們靜音的（服務被殺時下次啟動據此還原）。 */
+    private static final String KEY_SAVED_VOLUME = "savedMusicVolume";
+
+    private static volatile boolean serviceRunning;
     private static final int MAX_LONG = 1920;
     private static final int MAX_SHORT = 1080;
 
@@ -66,9 +76,10 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         return lastStatus;
     }
 
-    static void start(Context context, int resultCode, Intent data, String tvHost) {
+    static void start(Context context, int resultCode, Intent data, String tvHost, boolean mutePhone) {
         Intent intent = new Intent(context, ScreenMirrorService.class);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
+        intent.putExtra(EXTRA_MUTE_PHONE, mutePhone);
         intent.putExtra(EXTRA_DATA, data);
         if (tvHost != null) intent.putExtra(EXTRA_TV_HOST, tvHost);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -76,6 +87,48 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         } else {
             context.startService(intent);
         }
+    }
+
+    /** 投放中切換「投螢幕時手機靜音」；沒在投放時不做事（偏好由前端保存，下次開始時帶入）。 */
+    static void setMutePhone(Context context, boolean mute) {
+        if (!serviceRunning) return;
+        Intent intent = new Intent(context, ScreenMirrorService.class).setAction(ACTION_SET_MUTE)
+                .putExtra(EXTRA_MUTE_PHONE, mute);
+        try {
+            context.startService(intent);
+        } catch (Exception e) {
+            Log.w(TAG, "切換手機靜音失敗", e);
+        }
+    }
+
+    /** App 啟動時：服務沒在跑卻留有靜音紀錄（上次被強制關閉），把音量還原。 */
+    static void restoreVolumeIfIdle(Context context) {
+        if (!serviceRunning) restoreSavedVolume(context);
+    }
+
+    /**
+     * 還原靜音前的媒體音量：只在目前仍是 0（我們設的）時還原；使用者已自己調過就不動。
+     * 回傳 true 表示使用者自己調過音量。
+     */
+    private static boolean restoreSavedVolume(Context context) {
+        SharedPreferences p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int saved = p.getInt(KEY_SAVED_VOLUME, -1);
+        if (saved < 0) return false;
+        p.edit().remove(KEY_SAVED_VOLUME).commit();
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return false;
+        try {
+            int current = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            if (current != 0) {
+                Log.i(TAG, "手機音量已被使用者調成 " + current + "，不還原");
+                return true;
+            }
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0);
+            Log.i(TAG, "手機媒體音量還原為 " + saved);
+        } catch (Exception e) {
+            Log.w(TAG, "還原手機音量失敗", e);
+        }
+        return false;
     }
 
     static void stop(Context context) {
@@ -105,6 +158,12 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     private ScreenAudioCapture audio;
     /** 電視沒有聲音的原因；有聲或尚未連上時為空。 */
     private String audioNote = "";
+    /** 使用者要「投螢幕時手機靜音」。 */
+    private boolean mutePhoneWanted = true;
+    /** 手機目前被我們靜音中。 */
+    private boolean phoneMuted;
+    /** 這次投放中使用者自己調過音量：不再自動靜音。 */
+    private boolean userOverrodeVolume;
 
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override
@@ -134,11 +193,30 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
             finish("已停止投螢幕");
             return START_NOT_STICKY;
         }
+        if (ACTION_SET_MUTE.equals(intent.getAction())) {
+            if (running) {
+                mutePhoneWanted = intent.getBooleanExtra(EXTRA_MUTE_PHONE, true);
+                if (mutePhoneWanted) {
+                    userOverrodeVolume = false; // 使用者明確要靜音
+                    if (audio != null) mutePhone();
+                } else {
+                    unmutePhone();
+                }
+                publish("connected", "");
+            } else {
+                stopSelf(); // 沒在投放：不留下空的服務
+            }
+            return START_NOT_STICKY;
+        }
         if (running) {
             // 已在投放：只更新電視位址提示
             if (link != null) link.setHintHost(intent.getStringExtra(EXTRA_TV_HOST));
             return START_NOT_STICKY;
         }
+        restoreSavedVolume(this); // 上次被強制結束留下的靜音
+        mutePhoneWanted = intent.getBooleanExtra(EXTRA_MUTE_PHONE, true);
+        userOverrodeVolume = false;
+        phoneMuted = false;
         try {
             goForeground("尋找電視上的「AVD 鏡頭接收」…", hasRecordAudio());
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
@@ -181,6 +259,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
             link = new HotspotCameraLink(this, this);
             link.setHintHost(intent.getStringExtra(EXTRA_TV_HOST));
             running = true;
+            serviceRunning = true;
             link.start();
             publish("searching", "尋找電視上的「AVD 鏡頭接收」…");
         } catch (Exception e) {
@@ -289,7 +368,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
 
     /** 連上電視後開始擷取聲音；做不到時記下原因，照常只投畫面。 */
     private void startAudio() {
-        stopAudio();
+        stopCapture();
         final HotspotCameraLink l = link;
         if (l == null || projection == null) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -314,6 +393,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
                 a.start();
                 audio = a;
                 audioNote = "";
+                mutePhone();
                 return;
             } catch (Exception e) {
                 Log.e(TAG, "無法擷取聲音，只投畫面", e);
@@ -323,10 +403,43 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         Log.i(TAG, "電視無聲：" + audioNote);
     }
 
+    /** 停止擷取聲音並還原手機音量（電視斷線或結束）。 */
     private void stopAudio() {
+        stopCapture();
+        unmutePhone();
+    }
+
+    private void stopCapture() {
         ScreenAudioCapture a = audio;
         audio = null;
         if (a != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) a.stop(); // 只在 Android 10 起建立
+    }
+
+    // ---- 手機靜音（screen-mirror-av-sync D5）----
+
+    /** 聲音已送到電視：記下媒體音量並設為 0（耳機也會安靜）。 */
+    private void mutePhone() {
+        if (!mutePhoneWanted || userOverrodeVolume || phoneMuted) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null || am.isVolumeFixed()) return;
+        try {
+            int current = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            if (current > 0) {
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_SAVED_VOLUME, current).commit();
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+                Log.i(TAG, "投螢幕時手機靜音（原媒體音量 " + current + "）");
+            }
+            phoneMuted = true;
+        } catch (Exception e) {
+            Log.w(TAG, "無法把手機靜音", e);
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_VOLUME).commit();
+        }
+    }
+
+    private void unmutePhone() {
+        if (!phoneMuted) return;
+        phoneMuted = false;
+        if (restoreSavedVolume(this)) userOverrodeVolume = true;
     }
 
     // ---- 結束 ----
@@ -334,6 +447,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     private void finish(String message) {
         boolean wasRunning = running;
         running = false;
+        serviceRunning = false;
         stopAudio();
         audioNote = "";
         if (link != null) {
@@ -403,13 +517,18 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         String note = connected ? audioNote : "";
         JSONObject s = status(true, state, name, connected ? encodeWidth : 0, connected ? encodeHeight : 0,
                 connected ? sendFps : 0, withAudio, note, message);
+        try {
+            s.put("phoneMuted", withAudio && phoneMuted);
+            s.put("mutePhone", mutePhoneWanted);
+        } catch (Exception ignored) {
+        }
         lastStatus = s;
         StatusListener l = statusListener;
         if (l != null) l.onMirrorStatus(s);
         String text = connected && encodeWidth > 0
                 ? "投到 " + (name.isEmpty() ? "電視" : name) + "　" + encodeWidth + "×" + encodeHeight
                 + (sendFps > 0 ? " @" + sendFps : "")
-                + (withAudio ? "　有聲" : note.isEmpty() ? "" : "　電視無聲：" + note)
+                + (withAudio ? (phoneMuted ? "　有聲（手機靜音）" : "　有聲") : note.isEmpty() ? "" : "　電視無聲：" + note)
                 : (message == null || message.isEmpty() ? "尋找電視上的「AVD 鏡頭接收」…" : message);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) nm.notify(NOTIFICATION_ID, buildNotification(text));

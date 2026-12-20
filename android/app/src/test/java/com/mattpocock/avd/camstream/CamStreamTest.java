@@ -249,4 +249,13 @@ public class CamStreamTest {
         assertEquals(7, CamStream.TYPE_AUDIO_CONFIG);
         assertEquals(8, CamStream.TYPE_AUDIO);
     }
+
+    @Test
+    public void frameRateCap() {
+        assertEquals(60, CamStream.maxFpsFor(1920, 848));
+        assertEquals(60, CamStream.maxFpsFor(848, 1920));
+        assertEquals(60, CamStream.maxFpsFor(1920, 1080));
+        assertEquals(30, CamStream.maxFpsFor(3840, 2160));
+        assertEquals(30, CamStream.maxFpsFor(2160, 3840));
+    }
 }

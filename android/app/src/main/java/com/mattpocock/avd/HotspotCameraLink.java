@@ -669,7 +669,11 @@ final class HotspotCameraLink {
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             f.setInteger(MediaFormat.KEY_BIT_RATE, CamStream.bitrateFor(width, height));
-            f.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
+            // 幀率上限（screen-mirror-av-sync D1）：120 Hz 螢幕也只送 60，4K 只送 30。
+            // 在編碼前由 Surface 輸入端略過多的畫面；不能在編碼後丟，P 格參照前一格，丟了電視畫面會破碎。
+            int maxFps = CamStream.maxFpsFor(width, height);
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, maxFps);
+            f.setFloat("max-fps-to-encoder", maxFps); // MediaFormat.KEY_MAX_FPS_TO_ENCODER（API 29 公開，舊版也認得）
             f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) f.setInteger(MediaFormat.KEY_PRIORITY, 0);

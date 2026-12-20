@@ -313,6 +313,14 @@ public final class CamStream {
         return (int) Math.max(1_000_000L, Math.min(8_000_000L, pixels * 3));
     }
 
+    /**
+     * 編碼幀率上限（screen-mirror-av-sync D1）：超過 1080p（4K）為 30，其餘 60。
+     * 電視 1080p 硬體解碼實測只跟得上約 80 fps，120 Hz 手機螢幕照送一定丟格。
+     */
+    public static int maxFpsFor(int width, int height) {
+        return (long) width * height > 1920L * 1088 ? 30 : 60;
+    }
+
     // ---- 尺寸與統計（live-camera-4k）----
 
     /** 「3840x2160」（也接受 × 與大寫 X）→ {寬, 高}；格式不對回傳 null。 */
