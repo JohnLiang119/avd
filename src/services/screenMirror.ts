@@ -27,11 +27,15 @@ export interface MirrorStatus {
   audioNote: string;
   /** 手機媒體音量被設為 0 中（screen-mirror-av-sync） */
   phoneMuted: boolean;
+  /** 手機亮度被調到最低中（screen-mirror-dim） */
+  phoneDimmed: boolean;
+  /** 想調暗但做不到的原因（例如「需允許修改系統設定」）；其餘為空 */
+  dimNote: string;
   message: string;
 }
 
 export const IDLE_MIRROR_STATUS: MirrorStatus = {
-  active: false, state: 'stopped', tvName: '', width: 0, height: 0, fps: 0, audio: false, audioNote: '', phoneMuted: false, message: '',
+  active: false, state: 'stopped', tvName: '', width: 0, height: 0, fps: 0, audio: false, audioNote: '', phoneMuted: false, phoneDimmed: false, dimNote: '', message: '',
 };
 
 const STATES: MirrorState[] = ['searching', 'connected', 'stopped', 'error'];
@@ -55,6 +59,8 @@ export function toMirrorStatus(data: unknown): MirrorStatus {
     audio: d.audio === true,
     audioNote: typeof d.audioNote === 'string' ? d.audioNote : '',
     phoneMuted: d.phoneMuted === true,
+    phoneDimmed: d.phoneDimmed === true,
+    dimNote: typeof d.dimNote === 'string' ? d.dimNote : '',
     message: typeof d.message === 'string' ? d.message : '',
   };
 }
@@ -67,7 +73,8 @@ export function describeMirrorStatus(s: MirrorStatus): string {
     const sound = s.audio
       ? (s.phoneMuted ? '　有聲（手機靜音）' : '　有聲')
       : s.audioNote ? `　電視無聲：${s.audioNote}` : '';
-    return `投螢幕：${name}　送出 ${s.width}×${s.height}${s.fps > 0 ? ` @${s.fps}` : ''}${sound}`;
+    const dim = s.phoneDimmed ? '　手機調暗' : '';
+    return `投螢幕：${name}　送出 ${s.width}×${s.height}${s.fps > 0 ? ` @${s.fps}` : ''}${sound}${dim}`;
   }
   if (s.state === 'error') return `投螢幕：${s.message || '發生錯誤'}`;
   return `投螢幕：${s.message || '尋找電視上的「AVD 鏡頭接收」…'}（熱點保持開啟）`;
@@ -85,13 +92,27 @@ export function serializeMutePhonePref(mute: boolean): string {
   return mute ? '1' : '0';
 }
 
+/** 「投螢幕時手機調暗」偏好的 localStorage 鍵（screen-mirror-dim）；預設關（需要另外授權）。 */
+export const DIM_PHONE_KEY = 'screen_mirror_dim_phone';
+
+/** 讀偏好：只有明確存成 '1' 才是開。 */
+export function parseDimPhonePref(raw: string | null | undefined): boolean {
+  return raw === '1';
+}
+
 /**
  * 開始投螢幕：先跳系統的螢幕擷取授權。tvHost：上次投放影片用的電視，先試它。
- * mutePhone：聲音送到電視時把手機媒體音量設為 0，結束時還原。
+ * mutePhone：聲音送到電視時把手機媒體音量設為 0；dimPhone：畫面送到電視時把手機亮度調到最低。結束時都還原。
  */
-export async function startScreenMirror(tvHost?: string | null, mutePhone = true): Promise<void> {
+export async function startScreenMirror(tvHost?: string | null, mutePhone = true, dimPhone = false): Promise<void> {
   const host = toTvHost(tvHost);
-  await ScreenMirrorPlugin.start(host ? { tvHost: host, mutePhone } : { mutePhone });
+  await ScreenMirrorPlugin.start(host ? { tvHost: host, mutePhone, dimPhone } : { mutePhone, dimPhone });
+}
+
+/** 投放中切換手機調暗；需要「修改系統設定」權限時原生會開啟授權頁面並回傳 true。 */
+export async function setScreenMirrorDimPhone(dim: boolean): Promise<boolean> {
+  const r = await ScreenMirrorPlugin.setDimPhone({ dim });
+  return r?.needsPermission === true;
 }
 
 /** 投放中切換手機靜音。 */

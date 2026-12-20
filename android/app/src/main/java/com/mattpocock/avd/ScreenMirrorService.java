@@ -39,6 +39,7 @@ import org.json.JSONObject;
  *   <li>D4：前景服務（mediaProjection），通知列有「停止」；狀態以 JSON 推給前端。</li>
  *   <li>screen-mirror-audio D2：連上支援聲音的接收端時同時擷取手機播放的聲音；無法擷取時只投畫面並註明原因。</li>
  *   <li>screen-mirror-av-sync D5：聲音送到電視時可把手機媒體音量設為 0，結束時還原（使用者自己調過就不蓋回）。</li>
+ *   <li>screen-mirror-dim：畫面送到電視時可把手機亮度調到最低、螢幕保持亮著，結束時還原（{@link PhoneDimmer}）。</li>
  * </ul>
  */
 public class ScreenMirrorService extends Service implements HotspotCameraLink.Listener {
@@ -52,6 +53,8 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     private static final String EXTRA_TV_HOST = "tvHost";
     private static final String EXTRA_MUTE_PHONE = "mutePhone";
     private static final String ACTION_SET_MUTE = "com.mattpocock.avd.SCREEN_MIRROR_SET_MUTE";
+    private static final String EXTRA_DIM_PHONE = "dimPhone";
+    private static final String ACTION_SET_DIM = "com.mattpocock.avd.SCREEN_MIRROR_SET_DIM";
     private static final String PREFS = "screen_mirror";
     /** 靜音前的媒體音量；有值代表手機目前是被我們靜音的（服務被殺時下次啟動據此還原）。 */
     private static final String KEY_SAVED_VOLUME = "savedMusicVolume";
@@ -76,10 +79,11 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         return lastStatus;
     }
 
-    static void start(Context context, int resultCode, Intent data, String tvHost, boolean mutePhone) {
+    static void start(Context context, int resultCode, Intent data, String tvHost, boolean mutePhone, boolean dimPhone) {
         Intent intent = new Intent(context, ScreenMirrorService.class);
         intent.putExtra(EXTRA_RESULT_CODE, resultCode);
         intent.putExtra(EXTRA_MUTE_PHONE, mutePhone);
+        intent.putExtra(EXTRA_DIM_PHONE, dimPhone);
         intent.putExtra(EXTRA_DATA, data);
         if (tvHost != null) intent.putExtra(EXTRA_TV_HOST, tvHost);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -101,9 +105,26 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         }
     }
 
-    /** App 啟動時：服務沒在跑卻留有靜音紀錄（上次被強制關閉），把音量還原。 */
+    /**
+     * 投放中切換「投螢幕時手機調暗」，或從系統設定授權回來後重試（dim 為 null 時沿用目前設定）。
+     * 沒在投放時不做事。
+     */
+    static void setDimPhone(Context context, Boolean dim) {
+        if (!serviceRunning) return;
+        Intent intent = new Intent(context, ScreenMirrorService.class).setAction(ACTION_SET_DIM);
+        if (dim != null) intent.putExtra(EXTRA_DIM_PHONE, dim.booleanValue());
+        try {
+            context.startService(intent);
+        } catch (Exception e) {
+            Log.w(TAG, "切換手機調暗失敗", e);
+        }
+    }
+
+    /** App 啟動時：服務沒在跑卻留有靜音或調暗紀錄（上次被強制關閉），把音量與亮度還原。 */
     static void restoreVolumeIfIdle(Context context) {
-        if (!serviceRunning) restoreSavedVolume(context);
+        if (serviceRunning) return;
+        restoreSavedVolume(context);
+        PhoneDimmer.restoreSaved(context);
     }
 
     /**
@@ -164,6 +185,9 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     private boolean phoneMuted;
     /** 這次投放中使用者自己調過音量：不再自動靜音。 */
     private boolean userOverrodeVolume;
+    /** 使用者要「投螢幕時手機調暗」。 */
+    private boolean dimPhoneWanted;
+    private PhoneDimmer dimmer;
 
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override
@@ -208,13 +232,29 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
             }
             return START_NOT_STICKY;
         }
+        if (ACTION_SET_DIM.equals(intent.getAction())) {
+            if (running) {
+                if (intent.hasExtra(EXTRA_DIM_PHONE)) {
+                    dimPhoneWanted = intent.getBooleanExtra(EXTRA_DIM_PHONE, false);
+                    if (dimPhoneWanted) dimmer.reset(); // 使用者明確要調暗
+                }
+                applyDim();
+                publish("connected", "");
+            } else {
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
         if (running) {
             // 已在投放：只更新電視位址提示
             if (link != null) link.setHintHost(intent.getStringExtra(EXTRA_TV_HOST));
             return START_NOT_STICKY;
         }
         restoreSavedVolume(this); // 上次被強制結束留下的靜音
+        PhoneDimmer.restoreSaved(this); // 與調暗
         mutePhoneWanted = intent.getBooleanExtra(EXTRA_MUTE_PHONE, true);
+        dimPhoneWanted = intent.getBooleanExtra(EXTRA_DIM_PHONE, false);
+        dimmer = new PhoneDimmer(this);
         userOverrodeVolume = false;
         phoneMuted = false;
         try {
@@ -331,6 +371,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         Log.i(TAG, "已連上電視：" + name);
         attachEncoder();
         startAudio();
+        applyDim();
         publish("connected", "");
     }
 
@@ -339,6 +380,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         if (!running) return;
         detachEncoder();
         stopAudio();
+        if (dimmer != null) dimmer.undim();
         audioNote = "";
         publish("searching", "電視已中斷（" + reason + "），重新尋找…");
     }
@@ -415,6 +457,24 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         if (a != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) a.stop(); // 只在 Android 10 起建立
     }
 
+    // ---- 手機調暗（screen-mirror-dim）----
+
+    /** 依開關與連線狀態調暗或還原：畫面正送到電視時才調暗。 */
+    private void applyDim() {
+        if (dimmer == null) return;
+        boolean sending = link != null && link.isConnected() && encodeWidth > 0;
+        if (dimPhoneWanted && sending) {
+            dimmer.dim();
+        } else {
+            dimmer.undim();
+        }
+    }
+
+    /** 想調暗卻沒有「修改系統設定」權限時的說明；其餘為空。 */
+    private String dimNote() {
+        return dimPhoneWanted && !PhoneDimmer.canWriteSettings(this) ? "需允許修改系統設定" : "";
+    }
+
     // ---- 手機靜音（screen-mirror-av-sync D5）----
 
     /** 聲音已送到電視：記下媒體音量並設為 0（耳機也會安靜）。 */
@@ -449,6 +509,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         running = false;
         serviceRunning = false;
         stopAudio();
+        if (dimmer != null) dimmer.undim();
         audioNote = "";
         if (link != null) {
             link.stop(); // 電視收起畫面（BYE）
@@ -520,6 +581,9 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         try {
             s.put("phoneMuted", withAudio && phoneMuted);
             s.put("mutePhone", mutePhoneWanted);
+            s.put("phoneDimmed", dimmer != null && dimmer.isDimmed());
+            s.put("dimPhone", dimPhoneWanted);
+            s.put("dimNote", dimNote());
         } catch (Exception ignored) {
         }
         lastStatus = s;

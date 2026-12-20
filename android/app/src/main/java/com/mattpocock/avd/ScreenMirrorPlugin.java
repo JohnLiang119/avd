@@ -135,8 +135,10 @@ public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.St
         String tvHost = call.getString("tvHost");
         try {
             Boolean mute = call.getBoolean("mutePhone", true);
+            Boolean dim = call.getBoolean("dimPhone", false);
             ScreenMirrorService.start(getContext(), result.getResultCode(), data,
-                    tvHost == null || tvHost.trim().isEmpty() ? null : tvHost.trim(), mute == null || mute);
+                    tvHost == null || tvHost.trim().isEmpty() ? null : tvHost.trim(), mute == null || mute,
+                    dim != null && dim);
             JSObject ret = new JSObject();
             ret.put("started", true);
             call.resolve(ret);
@@ -152,6 +154,47 @@ public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.St
         Boolean mute = call.getBoolean("mute", true);
         ScreenMirrorService.setMutePhone(getContext(), mute == null || mute);
         call.resolve();
+    }
+
+    /**
+     * 投放中切換「投螢幕時手機調暗」（screen-mirror-dim）。要調暗但沒有「修改系統設定」權限時，
+     * 開啟系統的授權頁面並回傳 needsPermission；授權後回到 AVD 時自動調暗（handleOnResume）。
+     */
+    @PluginMethod
+    public void setDimPhone(PluginCall call) {
+        Boolean dim = call.getBoolean("dim", false);
+        boolean want = dim != null && dim;
+        ScreenMirrorService.setDimPhone(getContext(), want);
+        JSObject ret = new JSObject();
+        boolean needs = want && !PhoneDimmer.canWriteSettings(getContext());
+        ret.put("needsPermission", needs);
+        if (needs) openWriteSettings();
+        call.resolve(ret);
+    }
+
+    /** 開啟「修改系統設定」授權頁面（直接定位到 AVD）。 */
+    @PluginMethod
+    public void requestDimPermission(PluginCall call) {
+        openWriteSettings();
+        call.resolve();
+    }
+
+    private void openWriteSettings() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    android.net.Uri.parse("package:" + getContext().getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+        } catch (Exception e) {
+            Log.w(TAG, "無法開啟修改系統設定頁面", e);
+        }
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        // 從「修改系統設定」授權頁回來：依目前設定重試調暗
+        ScreenMirrorService.setDimPhone(getContext(), null);
     }
 
     @PluginMethod

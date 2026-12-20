@@ -169,6 +169,14 @@
           <span>投螢幕時手機靜音<span style="color: #94a3b8;">（耳機也會安靜）</span></span>
           <van-switch v-model="mirrorMutePhone" size="16px" aria-label="投螢幕時手機靜音" />
         </div>
+        <!-- 手機調暗（screen-mirror-dim）：亮度降到最低、螢幕保持亮著（關了電視會跟著停） -->
+        <div
+          v-if="mirrorStatus.active"
+          style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; color: #475569;"
+        >
+          <span>投螢幕時手機調暗<span :style="`color: ${mirrorStatus.dimNote ? '#dc2626' : '#94a3b8'};`">（{{ mirrorStatus.dimNote || '螢幕最暗但不關閉' }}）</span></span>
+          <van-switch v-model="mirrorDimPhone" size="16px" aria-label="投螢幕時手機調暗" />
+        </div>
       </div>
 
       <!--
@@ -2484,6 +2492,7 @@ import {
   IDLE_MIRROR_STATUS, describeMirrorStatus, getScreenMirrorStatus, onScreenMirrorStatus,
   startScreenMirror, stopScreenMirror, type MirrorStatus,
   MUTE_PHONE_KEY, parseMutePhonePref, serializeMutePhonePref, setScreenMirrorMutePhone,
+  DIM_PHONE_KEY, parseDimPhonePref, setScreenMirrorDimPhone,
 } from './services/screenMirror';
 import {
   RECORD_MAX_MINUTES_LIMIT,
@@ -4582,12 +4591,25 @@ watch(mirrorMutePhone, (mute) => {
     setScreenMirrorMutePhone(mute).catch((e: any) => reportError('投螢幕手機靜音', e?.message || String(e)));
   }
 });
+/** 投螢幕時手機調暗（screen-mirror-dim）：存在 localStorage，預設關；第一次開啟需允許「修改系統設定」。 */
+const mirrorDimPhone = ref(parseDimPhonePref(localStorage.getItem(DIM_PHONE_KEY)));
+watch(mirrorDimPhone, async (dim) => {
+  localStorage.setItem(DIM_PHONE_KEY, serializeMutePhonePref(dim));
+  if (!mirrorStatus.value.active) return;
+  try {
+    if (await setScreenMirrorDimPhone(dim)) {
+      showToast('請在系統設定開啟 AVD 的「修改系統設定」，回到 AVD 後就會調暗');
+    }
+  } catch (e: any) {
+    reportError('投螢幕手機調暗', e?.message || String(e));
+  }
+});
 const toggleScreenMirror = async () => {
   try {
     if (mirrorStatus.value.active) {
       await stopScreenMirror();
     } else {
-      await startScreenMirror(rememberedTv.value?.host, mirrorMutePhone.value);
+      await startScreenMirror(rememberedTv.value?.host, mirrorMutePhone.value, mirrorDimPhone.value);
       showToast('開始投螢幕：請在電視上開啟「AVD 鏡頭接收」');
     }
   } catch (e: any) {

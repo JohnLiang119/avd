@@ -52,7 +52,13 @@ final class MemLogic {
     static final long TOP_SHOW_MAX_AGE_MS = 5 * 60_000;
     static final int TOP_COUNT = 3;
     static final int OVERLAY_TOP_COUNT = 2;
-    static final int LABEL_MAX_CHARS = 8;
+    /**
+     * 浮窗名稱的最大寬度（半形字為 1、全形字為 2；tv-memory-panel D3）：中文約 8 個字，英文 16 個字母
+     * （1.0.171 以固定 8 個字截斷，SmartTube 會被截成 SmartTub）。
+     */
+    static final int LABEL_MAX_WIDTH = 16;
+    /** 等待畫面記憶體區塊的名稱最大寬度：中文 14 個字。 */
+    static final int PANEL_LABEL_MAX_WIDTH = 28;
 
     // ---- 浮窗（D5、D6）----
 
@@ -385,16 +391,90 @@ final class MemLogic {
         return c > 0 ? processName.substring(0, c) : processName;
     }
 
-    /** 浮窗用的短名稱：App 名稱（無或等於套件名時用套件名最後一段），最多 LABEL_MAX_CHARS 個字。 */
+    /** 浮窗用的短名稱：App 名稱（無或等於套件名時用套件名最後一段），超過 LABEL_MAX_WIDTH 截斷加「…」。 */
     static String shortLabel(String label, String pkg) {
-        String s = label == null ? "" : label.replaceAll("\\s+", " ").trim();
+        String s = cleanLabel(label);
         if (s.isEmpty() || s.equals(pkg)) {
             int dot = pkg.lastIndexOf('.');
             s = dot >= 0 && dot < pkg.length() - 1 ? pkg.substring(dot + 1) : pkg;
         }
-        int cps = s.codePointCount(0, s.length());
-        if (cps > LABEL_MAX_CHARS) s = s.substring(0, s.offsetByCodePoints(0, LABEL_MAX_CHARS)).trim();
-        return s;
+        return truncateByWidth(s, LABEL_MAX_WIDTH);
+    }
+
+    /** 等待畫面用的名稱：App 名稱，查不到才用完整套件名；超過 PANEL_LABEL_MAX_WIDTH 截斷加「…」。 */
+    static String panelLabel(String label, String pkg) {
+        String s = cleanLabel(label);
+        return truncateByWidth(s.isEmpty() ? pkg : s, PANEL_LABEL_MAX_WIDTH);
+    }
+
+    private static String cleanLabel(String label) {
+        return label == null ? "" : label.replaceAll("\\s+", " ").trim();
+    }
+
+    /** 顯示寬度：中日韓文字與全形符號為 2，其餘為 1。 */
+    static int charWidth(int cp) {
+        boolean wide = (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3)
+                || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFF60)
+                || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x3FFFD);
+        return wide ? 2 : 1;
+    }
+
+    static int displayWidth(String s) {
+        int w = 0;
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            w += charWidth(cp);
+            i += Character.charCount(cp);
+        }
+        return w;
+    }
+
+    /** 依顯示寬度截斷：超過 maxWidth 時保留前段並加「…」（「…」算 1），總寬不超過 maxWidth。 */
+    static String truncateByWidth(String s, int maxWidth) {
+        if (s == null) return "";
+        if (displayWidth(s) <= maxWidth) return s;
+        int w = 0, end = 0;
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            int cw = charWidth(cp);
+            if (w + cw > maxWidth - 1) break;
+            w += cw;
+            i += Character.charCount(cp);
+            end = i;
+        }
+        return s.substring(0, end).trim() + "…";
+    }
+
+    // ---- 等待畫面的記憶體區塊（tv-memory-panel D2）----
+
+    /** 「充足」「偏低」「不足」；還沒有資料時「—」。 */
+    static String levelText(int level) {
+        switch (level) {
+            case GREEN:
+                return "充足";
+            case YELLOW:
+                return "偏低";
+            case RED:
+                return "不足";
+            default:
+                return "—";
+        }
+    }
+
+    /** 「可用 687 MB／共 1831 MB」；還沒有資料時「可用 —」。 */
+    static String panelAvailLine(int availMb, int totalMb) {
+        if (availMb < 0) return "可用 —";
+        return "可用 " + availMb + " MB" + (totalMb > 0 ? "／共 " + totalMb + " MB" : "");
+    }
+
+    /** 「交換區 136／199 MB」；沒有交換區時「交換區 無」。 */
+    static String panelSwapLine(int usedMb, int totalMb) {
+        return totalMb <= 0 ? "交換區 無" : "交換區 " + usedMb + "／" + totalMb + " MB";
+    }
+
+    /** 「SmartTube　144 MB」。 */
+    static String panelTopLine(String label, int mb) {
+        return label + "\u3000" + mb + " MB";
     }
 
     /** 「HGTV 118M　Netflix 115M」（全形空白分隔），最多 count 名；沒有資料回傳 null。 */

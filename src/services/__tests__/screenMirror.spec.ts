@@ -1,22 +1,23 @@
 import { describe, it, expect } from 'vitest';
 import {
   toMirrorStatus, describeMirrorStatus, IDLE_MIRROR_STATUS, parseMutePhonePref, serializeMutePhonePref,
+  parseDimPhonePref,
 } from '../screenMirror';
 
 describe('toMirrorStatus', () => {
   it('取出合法欄位', () => {
     expect(toMirrorStatus({
       active: true, state: 'connected', tvName: 'Android TV', width: 848, height: 1920, fps: 30,
-      audio: true, audioNote: '', phoneMuted: true, message: '',
+      audio: true, audioNote: '', phoneMuted: true, phoneDimmed: true, dimNote: '需允許修改系統設定', message: '',
     })).toEqual({
       active: true, state: 'connected', tvName: 'Android TV', width: 848, height: 1920, fps: 30,
-      audio: true, audioNote: '', phoneMuted: true, message: '',
+      audio: true, audioNote: '', phoneMuted: true, phoneDimmed: true, dimNote: '需允許修改系統設定', message: '',
     });
   });
 
   it('缺漏或型別不對時取預設值', () => {
     expect(toMirrorStatus(null)).toEqual(IDLE_MIRROR_STATUS);
-    expect(toMirrorStatus({ active: 'yes', state: 'weird', width: -5, fps: 'x', tvName: 3, audio: 1, audioNote: 2, phoneMuted: 'yes' }))
+    expect(toMirrorStatus({ active: 'yes', state: 'weird', width: -5, fps: 'x', tvName: 3, audio: 1, audioNote: 2, phoneMuted: 'yes', phoneDimmed: 1, dimNote: 5 }))
       .toEqual(IDLE_MIRROR_STATUS);
     expect(toMirrorStatus({ width: '1920.7' }).width).toBe(1920);
   });
@@ -37,6 +38,8 @@ describe('describeMirrorStatus', () => {
     expect(describeMirrorStatus({ ...on, audio: true })).toBe('投螢幕：小米電視　送出 1920×848 @30　有聲');
     expect(describeMirrorStatus({ ...on, audio: true, phoneMuted: true }))
       .toBe('投螢幕：小米電視　送出 1920×848 @30　有聲（手機靜音）');
+    expect(describeMirrorStatus({ ...on, audio: true, phoneMuted: true, phoneDimmed: true }))
+      .toBe('投螢幕：小米電視　送出 1920×848 @30　有聲（手機靜音）　手機調暗');
     expect(describeMirrorStatus({ ...on, audioNote: '未允許錄音' }))
       .toBe('投螢幕：小米電視　送出 1920×848 @30　電視無聲：未允許錄音');
     expect(describeMirrorStatus({ ...on, audioNote: '請更新電視上的 AVD 鏡頭接收' }))
@@ -69,5 +72,14 @@ describe('手機靜音偏好', () => {
     expect(parseMutePhonePref('0')).toBe(false);
     expect(parseMutePhonePref(serializeMutePhonePref(false))).toBe(false);
     expect(parseMutePhonePref(serializeMutePhonePref(true))).toBe(true);
+  });
+});
+
+describe('手機調暗偏好', () => {
+  it('預設關，只有存成 1 才是開', () => {
+    expect(parseDimPhonePref(null)).toBe(false);
+    expect(parseDimPhonePref('0')).toBe(false);
+    expect(parseDimPhonePref('1')).toBe(true);
+    expect(parseDimPhonePref(serializeMutePhonePref(true))).toBe(true);
   });
 });

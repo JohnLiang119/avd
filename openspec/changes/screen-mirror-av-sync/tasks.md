@@ -13,6 +13,6 @@
 ## 3. 發布流程
 
 - [x] 3.1 本機：`testDebugUnitTest`、`assembleDebug`、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
 - [ ] 3.3 實機（使用者）：送出 ≤ 60 fps、「丟格 佇列滿」5 分鐘 < 5 次、同步 ±100 ms 連續 5 分鐘、
   手機靜音開／關、強制關閉後音量還原、電視等待畫面版號。

@@ -352,9 +352,41 @@ public class MemLogicTest {
         assertEquals("ninja", MemLogic.shortLabel(null, "com.netflix.ninja"));
         assertEquals("ninja", MemLogic.shortLabel("com.netflix.ninja", "com.netflix.ninja"));
         assertEquals("ninja", MemLogic.shortLabel("  ", "com.netflix.ninja"));
-        assertEquals("YouTube", MemLogic.shortLabel("YouTube for Android TV", "com.google.android.youtube.tv"));
-        assertEquals("小米電視桌面系統", MemLogic.shortLabel("小米電視桌面系統主程式", "com.mitv.tvhome"));
+        // 依顯示寬度截斷（tv-memory-panel D3）：英文 16 個字母、中文 8 個字以內，超過加「…」
+        assertEquals("SmartTube", MemLogic.shortLabel("SmartTube", "com.liskovsoft.smarttubetv.beta"));
+        assertEquals("YouTube for And…", MemLogic.shortLabel("YouTube for Android TV", "com.google.android.youtube.tv"));
+        assertEquals("小米電視桌面系…", MemLogic.shortLabel("小米電視桌面系統主程式", "com.mitv.tvhome"));
         assertEquals("A B", MemLogic.shortLabel("A\n B", "x.y"));
+    }
+
+    @Test
+    public void truncateByDisplayWidth() {
+        assertEquals(2, MemLogic.charWidth('中'));
+        assertEquals(1, MemLogic.charWidth('S'));
+        assertEquals(18, MemLogic.displayWidth("SmartTube 小米電視"));
+        assertEquals("SmartTube", MemLogic.truncateByWidth("SmartTube", 9));
+        assertEquals("SmartTu…", MemLogic.truncateByWidth("SmartTube", 8));
+        assertEquals("中文…", MemLogic.truncateByWidth("中文字很長", 6));
+        assertEquals("", MemLogic.truncateByWidth(null, 5));
+        // 截斷後總寬不超過上限
+        assertTrue(MemLogic.displayWidth(MemLogic.truncateByWidth("一二三四五六七八九十甲乙丙丁戊己", 28)) <= 28);
+    }
+
+    @Test
+    public void panelLines() {
+        // 等待畫面：App 名稱，查不到才用完整套件名；中文 14 個字以內
+        assertEquals("SmartTube", MemLogic.panelLabel("SmartTube", "com.liskovsoft.smarttubetv.beta"));
+        assertEquals("com.hgtv.star", MemLogic.panelLabel(null, "com.hgtv.star"));
+        assertEquals("一二三四五六七八九十甲乙丙…", MemLogic.panelLabel("一二三四五六七八九十甲乙丙丁戊己", "x.y"));
+        assertEquals("充足", MemLogic.levelText(MemLogic.GREEN));
+        assertEquals("偏低", MemLogic.levelText(MemLogic.YELLOW));
+        assertEquals("不足", MemLogic.levelText(MemLogic.RED));
+        assertEquals("—", MemLogic.levelText(-1));
+        assertEquals("可用 687 MB／共 1831 MB", MemLogic.panelAvailLine(687, 1831));
+        assertEquals("可用 —", MemLogic.panelAvailLine(-1, 1831));
+        assertEquals("交換區 136／199 MB", MemLogic.panelSwapLine(136, 199));
+        assertEquals("交換區 無", MemLogic.panelSwapLine(0, 0));
+        assertEquals("SmartTube\u3000144 MB", MemLogic.panelTopLine("SmartTube", 144));
     }
 
     @Test

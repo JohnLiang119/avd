@@ -53,6 +53,8 @@ public class ReceiverService extends Service {
     private Thread acceptThread;
     private volatile boolean running;
     private MemMonitor memMonitor;
+    /** 給等待畫面的記憶體區塊（tv-memory-panel）讀取；服務未啟動時為 null。 */
+    private static volatile MemMonitor sharedMonitor;
 
     static void start(Context context) {
         Intent intent = new Intent(context, ReceiverService.class);
@@ -64,6 +66,10 @@ public class ReceiverService extends Service {
     }
 
     /** 目前的連線；沒有時為 null。 */
+    static MemMonitor memMonitor() {
+        return sharedMonitor;
+    }
+
     static ReceiverSession current() {
         return current;
     }
@@ -80,6 +86,7 @@ public class ReceiverService extends Service {
         try {
             memMonitor = new MemMonitor(this);
             memMonitor.start();
+            sharedMonitor = memMonitor;
         } catch (Exception e) {
             // 監控失敗不能影響鏡頭接收
             memMonitor = null;
@@ -104,6 +111,7 @@ public class ReceiverService extends Service {
         }
         ReceiverSession s = current;
         if (s != null) s.close("接收服務已停止");
+        sharedMonitor = null;
         if (memMonitor != null) memMonitor.stop();
         super.onDestroy();
     }
