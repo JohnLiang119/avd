@@ -1,20 +1,22 @@
 import { describe, it, expect } from 'vitest';
-import { toMirrorStatus, describeMirrorStatus, IDLE_MIRROR_STATUS } from '../screenMirror';
+import {
+  toMirrorStatus, describeMirrorStatus, IDLE_MIRROR_STATUS, parseMutePhonePref, serializeMutePhonePref,
+} from '../screenMirror';
 
 describe('toMirrorStatus', () => {
   it('取出合法欄位', () => {
     expect(toMirrorStatus({
       active: true, state: 'connected', tvName: 'Android TV', width: 848, height: 1920, fps: 30,
-      audio: true, audioNote: '', message: '',
+      audio: true, audioNote: '', phoneMuted: true, message: '',
     })).toEqual({
       active: true, state: 'connected', tvName: 'Android TV', width: 848, height: 1920, fps: 30,
-      audio: true, audioNote: '', message: '',
+      audio: true, audioNote: '', phoneMuted: true, message: '',
     });
   });
 
   it('缺漏或型別不對時取預設值', () => {
     expect(toMirrorStatus(null)).toEqual(IDLE_MIRROR_STATUS);
-    expect(toMirrorStatus({ active: 'yes', state: 'weird', width: -5, fps: 'x', tvName: 3, audio: 1, audioNote: 2 }))
+    expect(toMirrorStatus({ active: 'yes', state: 'weird', width: -5, fps: 'x', tvName: 3, audio: 1, audioNote: 2, phoneMuted: 'yes' }))
       .toEqual(IDLE_MIRROR_STATUS);
     expect(toMirrorStatus({ width: '1920.7' }).width).toBe(1920);
   });
@@ -33,6 +35,8 @@ describe('describeMirrorStatus', () => {
   it('標示電視有沒有聲音', () => {
     const on = { ...base, state: 'connected' as const, tvName: '小米電視', width: 1920, height: 848, fps: 30 };
     expect(describeMirrorStatus({ ...on, audio: true })).toBe('投螢幕：小米電視　送出 1920×848 @30　有聲');
+    expect(describeMirrorStatus({ ...on, audio: true, phoneMuted: true }))
+      .toBe('投螢幕：小米電視　送出 1920×848 @30　有聲（手機靜音）');
     expect(describeMirrorStatus({ ...on, audioNote: '未允許錄音' }))
       .toBe('投螢幕：小米電視　送出 1920×848 @30　電視無聲：未允許錄音');
     expect(describeMirrorStatus({ ...on, audioNote: '請更新電視上的 AVD 鏡頭接收' }))
@@ -54,5 +58,16 @@ describe('describeMirrorStatus', () => {
       .toBe('投螢幕：無法建立 848×1920 的編碼器');
     expect(describeMirrorStatus(IDLE_MIRROR_STATUS)).toBe('');
     expect(describeMirrorStatus({ ...IDLE_MIRROR_STATUS, message: '螢幕分享已停止' })).toBe('投螢幕：螢幕分享已停止');
+  });
+});
+
+describe('手機靜音偏好', () => {
+  it('預設開，只有存成 0 才是關', () => {
+    expect(parseMutePhonePref(null)).toBe(true);
+    expect(parseMutePhonePref(undefined)).toBe(true);
+    expect(parseMutePhonePref('1')).toBe(true);
+    expect(parseMutePhonePref('0')).toBe(false);
+    expect(parseMutePhonePref(serializeMutePhonePref(false))).toBe(false);
+    expect(parseMutePhonePref(serializeMutePhonePref(true))).toBe(true);
   });
 });

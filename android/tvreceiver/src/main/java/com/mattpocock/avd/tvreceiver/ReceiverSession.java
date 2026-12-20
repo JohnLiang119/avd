@@ -56,8 +56,15 @@ final class ReceiverSession {
         void onEnded(String reason);
     }
 
-    /** 送解碼器的佇列上限（約 0.5 秒）；超過就丟到下一個關鍵影格（live-camera-4k D4）。 */
-    private static final int MAX_PENDING_FRAMES = 15;
+    /**
+     * 送解碼器的佇列上限（60 fps 約 0.5 秒）；超過就丟到下一個關鍵影格（live-camera-4k D4）。
+     * 影像等聲音時（screen-mirror-av-sync D3）解碼輸入會暫時累積，所以比 1.0.172 的 15 大。
+     */
+    private static final int MAX_PENDING_FRAMES = 30;
+    /** 等聲音時每隔多久重新查一次聲音時鐘。 */
+    private static final long SYNC_POLL_MS = 5;
+    /** 一格最多等這麼久（避免聲音時鐘異常時卡住畫面）。 */
+    private static final long SYNC_MAX_WAIT_MS = 1000;
     /** 有輸入卻超過這麼久沒有輸出，視為解碼停滯並記錄錯誤。 */
     private static final long STALL_MS = 1000;
 
@@ -80,6 +87,7 @@ final class ReceiverSession {
     private volatile boolean firstFrameShown;
     /** 投螢幕的聲音（screen-mirror-audio）；手機沒送聲音時為 null。 */
     private volatile AudioPlayer audio;
+    private final AvSync.Stats syncStats = new AvSync.Stats();
 
     // 每秒統計（live-camera-4k）
     private final AtomicInteger statFramesIn = new AtomicInteger();
@@ -244,7 +252,7 @@ final class ReceiverSession {
             int n = pending.size();
             pending.clear();
             statDropped.addAndGet(n);
-            Log.w(TAG, "解碼跟不上，丟掉 " + n + " 格，等下一個關鍵影格");
+            Log.w(TAG, "丟格 佇列滿 " + n + " 格，等下一個關鍵影格（解碼跟不上）");
             if (!frame.keyFrame) {
                 statDropped.incrementAndGet();
                 dropUntilKey = true;
@@ -335,6 +343,10 @@ final class ReceiverSession {
             AudioPlayer a = audio;
             String audioStats = a == null ? null : a.takeStats();
             if (audioStats != null) Log.i(TAG, audioStats);
+            // 影音同步（screen-mirror-av-sync D4）
+            String[] sync = syncStats.take(pending.size(), a == null ? 0 : a.bufferedMs());
+            if (sync[0] != null) Log.i(TAG, sync[0]);
+            if (sync[1] != null) Log.w(TAG, sync[1]);
             last = now;
             long in = lastInputMs, out = lastOutputMs;
             // 最近 1 秒還有送進去，但從上次輸出（或解碼器開啟）起已超過 1 秒沒有任何輸出
@@ -406,7 +418,39 @@ final class ReceiverSession {
         }
     }
 
-    /** 一有輸出就立刻顯示（不依時間戳等待），延遲最短。 */
+    /**
+     * 以聲音為主時鐘（screen-mirror-av-sync D3）：影格比聲音早超過 40 ms 就等到聲音追上，
+     * 晚超過 100 ms 回傳 false（丟掉不顯示）；沒有聲音時鐘時直接顯示。
+     */
+    private boolean syncToAudio(long ptsUs, MediaCodec codec) {
+        AudioPlayer a = audio;
+        if (a == null) return true;
+        long clock = a.clockUs();
+        int action = AvSync.decide(ptsUs, clock);
+        if (action == AvSync.WAIT) {
+            long deadline = System.currentTimeMillis() + SYNC_MAX_WAIT_MS;
+            while (action == AvSync.WAIT && !closed && decoder == codec && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(SYNC_POLL_MS);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                clock = a.clockUs();
+                action = AvSync.decide(ptsUs, clock);
+            }
+            if (action == AvSync.WAIT) action = AvSync.SHOW; // 等太久：照樣顯示
+        }
+        if (clock < 0) return true;
+        long diff = ptsUs - clock;
+        if (action == AvSync.DROP) {
+            syncStats.onLate(diff);
+            return false;
+        }
+        syncStats.onShown(diff); // 差到 1 秒以上也記：log 會看出時間基準不一致
+        return true;
+    }
+
+    /** 一有輸出就顯示；投螢幕有聲音時依聲音時鐘等待或丟掉過期的格（screen-mirror-av-sync）。 */
     private void drainLoop(MediaCodec codec) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         while (!closed) {
@@ -423,13 +467,18 @@ final class ReceiverSession {
                 } catch (Exception ignored) {
                 }
             } else if (index >= 0) {
+                boolean render = syncToAudio(info.presentationTimeUs, codec);
                 try {
-                    codec.releaseOutputBuffer(index, true);
+                    codec.releaseOutputBuffer(index, render);
                 } catch (Exception e) {
                     if (decoder == codec && !closed) Log.e(TAG, "顯示解碼輸出失敗：" + e, e);
                     return;
                 }
                 lastOutputMs = System.currentTimeMillis();
+                if (!render) {
+                    if (decoder != codec) return;
+                    continue; // 過期的格：解了但不顯示
+                }
                 statFramesOut.incrementAndGet();
                 if (!firstFrameShown) {
                     firstFrameShown = true;

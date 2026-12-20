@@ -43,6 +43,8 @@ public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.St
     public void load() {
         super.load();
         ScreenMirrorService.setStatusListener(this);
+        // 上次投螢幕中 App 被強制關閉：手機音量可能還停在 0（screen-mirror-av-sync D5）
+        ScreenMirrorService.restoreVolumeIfIdle(getContext());
     }
 
     @Override
@@ -132,8 +134,9 @@ public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.St
         }
         String tvHost = call.getString("tvHost");
         try {
+            Boolean mute = call.getBoolean("mutePhone", true);
             ScreenMirrorService.start(getContext(), result.getResultCode(), data,
-                    tvHost == null || tvHost.trim().isEmpty() ? null : tvHost.trim());
+                    tvHost == null || tvHost.trim().isEmpty() ? null : tvHost.trim(), mute == null || mute);
             JSObject ret = new JSObject();
             ret.put("started", true);
             call.resolve(ret);
@@ -141,6 +144,14 @@ public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.St
             Log.e(TAG, "無法啟動投螢幕服務", e);
             call.reject("無法開始投螢幕: " + e.getMessage());
         }
+    }
+
+    /** 投放中切換「投螢幕時手機靜音」。 */
+    @PluginMethod
+    public void setMutePhone(PluginCall call) {
+        Boolean mute = call.getBoolean("mute", true);
+        ScreenMirrorService.setMutePhone(getContext(), mute == null || mute);
+        call.resolve();
     }
 
     @PluginMethod

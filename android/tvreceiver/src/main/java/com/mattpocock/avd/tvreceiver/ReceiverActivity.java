@@ -136,12 +136,14 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
         waiting.addView(text("AVD 鏡頭接收", 40, Color.WHITE));
         waitingStatus = text("等待手機連線…", 26, 0xFFFDE68A);
         waiting.addView(waitingStatus);
-        waiting.addView(text("在手機的 AVD 按「鏡頭」，會自動連到這台電視", 22, 0xFFCBD5E1));
+        waiting.addView(text("在手機的 AVD 按「鏡頭」或「投螢幕」，會自動連到這台電視", 22, 0xFFCBD5E1));
         waiting.addView(text("這台電視：" + localAddress() + "（" + CamStream.PORT + " 埠）", 20, 0xFF94A3B8));
         HardwareDecoder dec = HardwareDecoder.get();
         waiting.addView(text("解碼器：" + (dec.name.isEmpty() ? "找不到硬體解碼器" : dec.name)
                 + (dec.maxDecode.isEmpty() ? "" : "，最大 " + dec.maxDecode), 18, 0xFF94A3B8));
         waiting.addView(text("按返回鍵離開；之後在背景待命，手機一連就會自動開啟", 18, 0xFF64748B));
+        // 版號（screen-mirror-av-sync D6）：等待畫面在串流播放時本來就隱藏
+        waiting.addView(text("v" + ReceiverService.BuildConfigHolder.versionLabel(this), 16, 0xFF64748B));
         overlayHint = text("記憶體浮窗未授權，請執行：\nadb shell appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow",
                 18, 0xFFFCA5A5);
         overlayHint.setVisibility(View.GONE);

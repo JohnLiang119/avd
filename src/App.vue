@@ -138,7 +138,7 @@
           >鏡頭</van-button>
           <!--
             Android：投螢幕（OpenSpec screen-mirror-hotspot）。手機螢幕經熱點即時送到電視上的「AVD 鏡頭接收」，
-            熱點不會被關；任何 App 的影片都能投（聲音仍從手機播放）。投放中再按一次停止。
+            熱點不會被關；任何 App 的影片都能投，聲音也送到電視（screen-mirror-audio）。投放中再按一次停止。
           -->
           <van-button
             v-if="androidRec.supported"
@@ -153,11 +153,23 @@
         </div>
       </van-form>
 
-      <!-- 投螢幕狀態（screen-mirror-hotspot）：投放中或剛結束時顯示一行 -->
+      <!--
+        投螢幕狀態（screen-mirror-hotspot）：投放中或剛結束時顯示一行。
+        投放中另有「手機靜音」開關（screen-mirror-av-sync D5）：預設開，切換即時生效，偏好留到下次。
+      -->
       <div
         v-if="androidRec.supported && mirrorText"
         :style="`margin: 0 10px 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px; background: ${mirrorStatus.active ? UI_COLOR.okSurface : '#f1f5f9'}; color: ${mirrorStatus.active ? UI_COLOR.ok : '#475569'};`"
-      >{{ mirrorText }}</div>
+      >
+        <div>{{ mirrorText }}</div>
+        <div
+          v-if="mirrorStatus.active"
+          style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; color: #475569;"
+        >
+          <span>投螢幕時手機靜音<span style="color: #94a3b8;">（耳機也會安靜）</span></span>
+          <van-switch v-model="mirrorMutePhone" size="16px" aria-label="投螢幕時手機靜音" />
+        </div>
+      </div>
 
       <!--
         網頁錄影預覽（OpenSpec android-screen-record D11）：錄製期間每秒更新一張縮圖，下方一行階段文字，
@@ -2471,6 +2483,7 @@ import { openLiveCamera, liveCameraClosedMessage } from './services/liveCamera';
 import {
   IDLE_MIRROR_STATUS, describeMirrorStatus, getScreenMirrorStatus, onScreenMirrorStatus,
   startScreenMirror, stopScreenMirror, type MirrorStatus,
+  MUTE_PHONE_KEY, parseMutePhonePref, serializeMutePhonePref, setScreenMirrorMutePhone,
 } from './services/screenMirror';
 import {
   RECORD_MAX_MINUTES_LIMIT,
@@ -4561,12 +4574,20 @@ const openRecordings = () => {
 const mirrorStatus = ref<MirrorStatus>({ ...IDLE_MIRROR_STATUS });
 const mirrorText = computed(() => describeMirrorStatus(mirrorStatus.value));
 let mirrorHandle: { remove: () => Promise<void> } | null = null;
+/** 投螢幕時手機靜音（screen-mirror-av-sync D5）：存在 localStorage，預設開。 */
+const mirrorMutePhone = ref(parseMutePhonePref(localStorage.getItem(MUTE_PHONE_KEY)));
+watch(mirrorMutePhone, (mute) => {
+  localStorage.setItem(MUTE_PHONE_KEY, serializeMutePhonePref(mute));
+  if (mirrorStatus.value.active) {
+    setScreenMirrorMutePhone(mute).catch((e: any) => reportError('投螢幕手機靜音', e?.message || String(e)));
+  }
+});
 const toggleScreenMirror = async () => {
   try {
     if (mirrorStatus.value.active) {
       await stopScreenMirror();
     } else {
-      await startScreenMirror(rememberedTv.value?.host);
+      await startScreenMirror(rememberedTv.value?.host, mirrorMutePhone.value);
       showToast('開始投螢幕：請在電視上開啟「AVD 鏡頭接收」');
     }
   } catch (e: any) {

@@ -5,6 +5,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
+import android.media.AudioTimestamp;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -113,11 +114,26 @@ final class ScreenAudioCapture {
         Log.i(TAG, "停止擷取聲音");
     }
 
+    /**
+     * 第 frame 個取樣的擷取時間（微秒，System.nanoTime 同一個單調時鐘；screen-mirror-av-sync D2），
+     * 與影像的時間戳可以直接比較。取不到 AudioRecord 的時間時，退回「開始時間＋已讀取樣數」。
+     */
+    private long captureTimeUs(AudioTimestamp ts, long frame, long startUs) {
+        try {
+            if (record.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && ts.nanoTime > 0) {
+                return (ts.nanoTime + (frame - ts.framePosition) * 1_000_000_000L / SAMPLE_RATE) / 1000;
+            }
+        } catch (Exception ignored) {
+        }
+        return startUs + frame * 1_000_000L / SAMPLE_RATE;
+    }
+
     private void loop() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         byte[] out = new byte[0];
         long startUs = System.nanoTime() / 1000;
         long frames = 0; // 已讀取的取樣數（每聲道）
+        AudioTimestamp ts = new AudioTimestamp();
         int bytesPerFrame = CHANNELS * 2;
         try {
             while (!stopped.get()) {
@@ -134,7 +150,7 @@ final class ScreenAudioCapture {
                         codec.queueInputBuffer(in, 0, 0, 0, 0);
                         return;
                     }
-                    long ptsUs = startUs + frames * 1_000_000L / SAMPLE_RATE;
+                    long ptsUs = captureTimeUs(ts, frames, startUs);
                     frames += n / bytesPerFrame;
                     codec.queueInputBuffer(in, 0, n, ptsUs, 0);
                 }
