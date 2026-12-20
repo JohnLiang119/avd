@@ -9,7 +9,11 @@ import org.junit.Test;
 import java.io.BufferedReader;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class MemLogicTest {
 
@@ -374,10 +378,12 @@ public class MemLogicTest {
 
     @Test
     public void panelLines() {
-        // 等待畫面：App 名稱，查不到才用完整套件名；中文 14 個字以內
+        // 等待畫面：App 名稱，查不到才用完整套件名；不依字數截斷，由 TextView 依實際寬度加「…」（tv-memory-panel-detail D1）
         assertEquals("SmartTube", MemLogic.panelLabel("SmartTube", "com.liskovsoft.smarttubetv.beta"));
         assertEquals("com.hgtv.star", MemLogic.panelLabel(null, "com.hgtv.star"));
-        assertEquals("一二三四五六七八九十甲乙丙…", MemLogic.panelLabel("一二三四五六七八九十甲乙丙丁戊己", "x.y"));
+        assertEquals("com.hgtv.star", MemLogic.panelLabel("  ", "com.hgtv.star"));
+        assertEquals("一二三四五六七八九十甲乙丙丁戊己", MemLogic.panelLabel("一二三四五六七八九十甲乙丙丁戊己", "x.y"));
+        assertEquals("A B", MemLogic.panelLabel("A\n B", "x.y"));
         assertEquals("充足", MemLogic.levelText(MemLogic.GREEN));
         assertEquals("偏低", MemLogic.levelText(MemLogic.YELLOW));
         assertEquals("不足", MemLogic.levelText(MemLogic.RED));
@@ -386,7 +392,86 @@ public class MemLogicTest {
         assertEquals("可用 —", MemLogic.panelAvailLine(-1, 1831));
         assertEquals("交換區 136／199 MB", MemLogic.panelSwapLine(136, 199));
         assertEquals("交換區 無", MemLogic.panelSwapLine(0, 0));
-        assertEquals("SmartTube\u3000144 MB", MemLogic.panelTopLine("SmartTube", 144));
+        assertEquals("144 MB", MemLogic.panelMb(144));
+        assertEquals("1228 MB", MemLogic.panelMb(1228));
+    }
+
+    // ---- 同一 App 的多個程序合併（tv-memory-panel-detail D2）----
+
+    private static List<MemLogic.TopEntry> entries(Object... nameKb) {
+        List<MemLogic.TopEntry> out = new ArrayList<>();
+        for (int i = 0; i < nameKb.length; i += 2) out.add(new MemLogic.TopEntry((String) nameKb[i], (Long) nameKb[i + 1]));
+        return out;
+    }
+
+    @Test
+    public void mergeSumsProcessesOfSameApp() {
+        List<MemLogic.TopEntry> in = entries(
+                "com.liskovsoft.smarttubetv.beta", 100_000L,
+                "com.mitv.tvhome", 90_000L,
+                "com.liskovsoft.smarttubetv.beta:background", 50_000L,
+                "com.mitv.tvhome:remote", 600L);
+        List<MemLogic.TopEntry> out = MemLogic.mergeByPackage(in, null, MemLogic.TOP_COUNT);
+        assertEquals(2, out.size());
+        assertEquals("com.liskovsoft.smarttubetv.beta", out.get(0).name);
+        assertEquals(150_000L, out.get(0).kb);
+        assertEquals(146, out.get(0).mb); // 150000 kB ÷ 1024 = 146.48
+        assertEquals("com.mitv.tvhome", out.get(1).name);
+        assertEquals(90_600L, out.get(1).kb);
+        assertEquals(88, out.get(1).mb);
+    }
+
+    @Test
+    public void mergeKeepsKbPrecision() {
+        // 三個程序各 1000 kB（各自只有 0 MB），合併後 2 MB，而不是 0＋0＋0
+        List<MemLogic.TopEntry> out = MemLogic.mergeByPackage(
+                entries("com.a.b", 1000L, "com.a.b:x", 1000L, "com.a.b:y", 1000L), null, 8);
+        assertEquals(1, out.size());
+        assertEquals(2, out.get(0).mb);
+    }
+
+    @Test
+    public void mergeUsesResolverAndLimitsToMax() {
+        Map<String, String> owners = new HashMap<>();
+        owners.put("com.google.android.gms.persistent", "com.google.android.gms");
+        owners.put("com.google.process.gapps", "com.google.android.gms");
+        MemLogic.PackageResolver r = owners::get; // 查不到回傳 null → 用冒號前名稱
+        List<MemLogic.TopEntry> in = entries(
+                "com.google.android.gms.persistent", 40_000L,
+                "com.google.process.gapps", 30_000L,
+                "com.p1", 60_000L, "com.p2", 50_000L, "com.p3", 45_000L, "com.p4", 35_000L,
+                "com.p5", 25_000L, "com.p6", 20_000L, "com.p7", 15_000L, "com.p8", 10_000L,
+                "com.p1:sub", 1_000L);
+        List<MemLogic.TopEntry> out = MemLogic.mergeByPackage(in, r, MemLogic.TOP_COUNT);
+        assertEquals(8, out.size());
+        assertEquals("com.google.android.gms", out.get(0).name);
+        assertEquals(70_000L, out.get(0).kb);
+        assertEquals("com.p1", out.get(1).name);
+        assertEquals(61_000L, out.get(1).kb);
+        assertEquals("com.p7", out.get(7).name); // 合併後 9 個 App，第 9 名 com.p8 被截掉
+        for (int i = 1; i < out.size(); i++) assertTrue(out.get(i - 1).kb >= out.get(i).kb);
+        // 套件名不重複
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (MemLogic.TopEntry e : out) assertTrue(names.add(e.name));
+        assertTrue(MemLogic.mergeByPackage(new ArrayList<>(), r, 8).isEmpty());
+    }
+
+    @Test
+    public void mergeTiesKeepFirstSeenOrder() {
+        List<MemLogic.TopEntry> out = MemLogic.mergeByPackage(
+                entries("com.b", 2048L, "com.a", 2048L, "com.c", 4096L), null, 8);
+        assertEquals("com.c", out.get(0).name);
+        assertEquals("com.b", out.get(1).name);
+        assertEquals("com.a", out.get(2).name);
+    }
+
+    @Test
+    public void parentNameStripsLastSegment() {
+        assertEquals("com.google.android.gms", MemLogic.parentName("com.google.android.gms.persistent"));
+        assertEquals("com.google", MemLogic.parentName("com.google.android"));
+        assertNull(MemLogic.parentName("com.google"));
+        assertNull(MemLogic.parentName("system"));
+        assertNull(MemLogic.parentName(null));
     }
 
     @Test
@@ -454,8 +539,13 @@ public class MemLogicTest {
         long base = 1_734_564_300_000L;
         for (int i = 0; i < MemLogic.HISTORY_CAPACITY; i++) h.record(base + i * 60_000L, 30000, MemLogic.RED);
         MemLogic.Status s = new MemLogic.Status();
-        s.topNames = new String[]{"com.example.very.long.package.name.one", "com.example.two", "com.example.three"};
-        s.topMb = new int[]{1234, 567, 89};
+        // 等待畫面版本回傳最多 8 筆（tv-memory-panel-detail D4），以長套件名估最大長度
+        s.topNames = new String[MemLogic.TOP_COUNT];
+        s.topMb = new int[MemLogic.TOP_COUNT];
+        for (int i = 0; i < MemLogic.TOP_COUNT; i++) {
+            s.topNames[i] = "com.example.very.long.package.name.number" + i + ".with.extra.segments.for.width";
+            s.topMb[i] = 1234 - i;
+        }
         String json = MemLogic.toJson(s, h, base + (MemLogic.HISTORY_CAPACITY - 1) * 60_000L);
         assertTrue(json.length() < CamStream.MAX_HELLO);
     }
