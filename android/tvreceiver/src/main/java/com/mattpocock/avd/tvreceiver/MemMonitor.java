@@ -30,6 +30,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * 一條低優先權執行緒「avd-mem」每 5 秒（串流中 10 秒、螢幕關閉或螢幕保護 30 秒）讀 /proc/meminfo，
  * 依遲滯規則分級、寫入每分鐘一筆的環狀紀錄，並更新右上角浮窗。第一版只監控，不關閉任何 App。
+ *
+ * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）：每次取樣後把明細推給畫面，綠色時也查前幾名。
+ * 不另開計時器或執行緒，沿用同一個取樣節奏與 avd-mem-top。
  */
 final class MemMonitor {
 
@@ -37,9 +40,48 @@ final class MemMonitor {
 
     private static final String PERMISSION_DUMP = "android.permission.DUMP";
 
+    /** 等待畫面記憶體區塊的一份資料（不可變，tv-memory-panel D2）。 */
+    static final class Panel {
+        static final int TOP_PENDING = 0;
+        static final int TOP_OK = 1;
+        static final int TOP_UNAVAILABLE = 2;
+
+        final int availMb;
+        final int totalMb;
+        final int swapUsedMb;
+        final int swapTotalMb;
+        final int level;
+        /** 前幾名的顯示名稱（已截斷）與 MB；topState 不是 TOP_OK 時為空陣列。 */
+        final String[] topLabels;
+        final int[] topMb;
+        final int topState;
+        /** 這次取樣的時間（System.currentTimeMillis）。 */
+        final long sampledAtMs;
+
+        Panel(int availMb, int totalMb, int swapUsedMb, int swapTotalMb, int level, String[] topLabels, int[] topMb,
+              int topState, long sampledAtMs) {
+            this.availMb = availMb;
+            this.totalMb = totalMb;
+            this.swapUsedMb = swapUsedMb;
+            this.swapTotalMb = swapTotalMb;
+            this.level = level;
+            this.topLabels = topLabels;
+            this.topMb = topMb;
+            this.topState = topState;
+            this.sampledAtMs = sampledAtMs;
+        }
+    }
+
+    /** 在主執行緒收到記憶體明細。 */
+    interface PanelListener {
+        void onMemPanel(Panel panel);
+    }
+
     /** 前幾名的一次結果（不可變）。 */
     private static final class Top {
         final String[] names;
+        /** 等待畫面用的名稱（tv-memory-panel）。 */
+        final String[] panelLabels;
         final int[] mb;
         /** 浮窗第二行；沒有時為 null。 */
         final String line;
@@ -47,8 +89,9 @@ final class MemMonitor {
         /** "meminfo" 或 "oom"。 */
         final String source;
 
-        Top(String[] names, int[] mb, String line, long atMs, String source) {
+        Top(String[] names, String[] panelLabels, int[] mb, String line, long atMs, String source) {
             this.names = names;
+            this.panelLabels = panelLabels;
             this.mb = mb;
             this.line = line;
             this.atMs = atMs;
@@ -105,8 +148,11 @@ final class MemMonitor {
     private boolean topFailureLogged;
     /** meminfo 服務找不到（SELinux）後改用 dumpsys activity oom；只在 avd-mem-top 使用。 */
     private boolean meminfoServiceMissing;
-    /** 套件名 → 浮窗短名稱；只在 avd-mem-top 使用（topRunning 保證一次一個）。 */
+    /** 套件名 → App 名稱（查不到為空字串）；只在 avd-mem-top 使用（topRunning 保證一次一個）。 */
     private final HashMap<String, String> labels = new HashMap<>();
+    /** 等待畫面可見時才有值（主執行緒設定）。 */
+    private volatile PanelListener panelListener;
+    private volatile long sampledAtMs;
 
     /** 在主執行緒建立（浮窗的 View 在這裡建立）。 */
     MemMonitor(Context context) {
@@ -172,6 +218,62 @@ final class MemMonitor {
         if (thread != null) thread.quitSafely();
         overlay.detach();
         overlayAttached = false;
+    }
+
+    // ---- 等待畫面的記憶體區塊（tv-memory-panel）----
+
+    /**
+     * 等待畫面可見時設定、不可見時傳 null（主執行緒）。設定後立刻取樣一次，前幾名若已超過 30 秒也立刻查。
+     * 不另開計時器：沿用監控執行緒原本 5 秒一次的取樣。
+     */
+    void setPanelListener(PanelListener l) {
+        panelListener = l;
+        Handler h = handler;
+        if (l != null && h != null && running) h.post(this::onPanelShown);
+    }
+
+    private void onPanelShown() {
+        Top t = top;
+        long now = SystemClock.elapsedRealtime();
+        if (t == null || now - t.atMs >= MemLogic.TOP_MIN_INTERVAL_MS) lastTopStartMs = -MemLogic.TOP_MIN_INTERVAL_MS;
+        pollNow();
+    }
+
+    /** 最近 minutes 分鐘的每分鐘紀錄（折線圖），由舊到新複製進呼叫端的陣列。 */
+    int copyHistory(int minutes, long[] minuteOut, int[] availOut, byte[] levelOut) {
+        return history.copyRecent(System.currentTimeMillis(), minutes, minuteOut, availOut, levelOut);
+    }
+
+    /** 把目前的明細推給畫面（任何執行緒都可呼叫）。 */
+    private void pushPanel() {
+        final PanelListener l = panelListener;
+        if (l == null) return;
+        int avail, total, swapUsed, swapTotal, lvl;
+        synchronized (this) {
+            avail = availMb;
+            total = totalMb;
+            swapUsed = swapUsedMb;
+            swapTotal = swapTotalMb;
+            lvl = level;
+        }
+        Top t = top;
+        int state;
+        String[] names = new String[0];
+        int[] mb = new int[0];
+        if (t != null) {
+            state = Panel.TOP_OK;
+            int n = Math.min(MemLogic.TOP_COUNT, Math.min(t.panelLabels.length, t.mb.length));
+            names = java.util.Arrays.copyOf(t.panelLabels, n);
+            mb = java.util.Arrays.copyOf(t.mb, n);
+        } else if (!hasDumpPermission() || !"notRun".equals(topStatus) && !topRunning.get()) {
+            state = Panel.TOP_UNAVAILABLE; // 沒有 DUMP 權限，或查過但失敗
+        } else {
+            state = Panel.TOP_PENDING;
+        }
+        final Panel p = new Panel(avail, total, swapUsed, swapTotal, lvl, names, mb, state, sampledAtMs);
+        main.post(() -> {
+            if (panelListener == l) l.onMemPanel(p);
+        });
     }
 
     // ---- 螢幕狀態（監控執行緒）----
@@ -253,7 +355,8 @@ final class MemMonitor {
                 thresholdMb = (int) (memoryInfo.threshold / (1024 * 1024));
             }
         }
-        history.record(System.currentTimeMillis(), avail, lvl);
+        sampledAtMs = System.currentTimeMillis();
+        history.record(sampledAtMs, avail, lvl);
         if (lvl != lastLoggedLevel) {
             Log.i(TAG, "記憶體狀態 " + MemLogic.levelName(lvl) + "：可用 " + avail + "M"
                     + (gotInfo ? "，lowMemory=" + memoryInfo.lowMemory : ""));
@@ -261,6 +364,7 @@ final class MemMonitor {
         }
         maybeQueryTop(now, lvl, streaming, off);
         updateOverlay(now, lvl, avail, off);
+        pushPanel();
     }
 
     /** 常駐開著 /proc/meminfo，每次 seek(0) 讀進固定緩衝區；失敗才關檔重開。回傳讀到的位元組數。 */
@@ -362,8 +466,8 @@ final class MemMonitor {
     }
 
     private void maybeQueryTop(long now, int lvl, boolean streaming, boolean off) {
-        // 綠、串流中（影像解碼優先）、螢幕關閉時不執行
-        if (lvl == MemLogic.GREEN || streaming || off) return;
+        // 綠（等待畫面可見時例外）、串流中（影像解碼優先）、螢幕關閉時不執行
+        if ((lvl == MemLogic.GREEN && panelListener == null) || streaming || off) return;
         if (now - lastTopStartMs < MemLogic.TOP_MIN_INTERVAL_MS || now < topRetryAtMs) return;
         if (!hasDumpPermission()) return;
         if (!topRunning.compareAndSet(false, true)) return;
@@ -422,6 +526,7 @@ final class MemMonitor {
                 topRetryAtMs = SystemClock.elapsedRealtime() + MemLogic.TOP_RETRY_AFTER_FAILURE_MS;
                 topStatus = res.denied ? "denied" : res.serviceMissing ? "serviceMissing" : "parseError";
                 top = null;
+                pushPanel();
                 if (!topFailureLogged) {
                     topFailureLogged = true;
                     Log.w(TAG, "取不到記憶體前幾名（" + topStatus + "）"
@@ -432,25 +537,31 @@ final class MemMonitor {
             int n = res.entries.size();
             String[] names = new String[n];
             String[] shortNames = new String[n];
+            String[] panelLabels = new String[n];
             int[] mb = new int[n];
             StringBuilder log = new StringBuilder("記憶體前幾名（").append(source).append("）：");
             for (int i = 0; i < n; i++) {
                 MemLogic.TopEntry e = res.entries.get(i);
                 names[i] = e.name;
                 mb[i] = e.mb;
-                shortNames[i] = label(e.name);
+                String pkg = MemLogic.packageOf(e.name);
+                String appLabel = label(pkg);
+                shortNames[i] = MemLogic.shortLabel(appLabel, pkg);
+                panelLabels[i] = MemLogic.panelLabel(appLabel, pkg);
                 log.append(i > 0 ? "、" : "").append(e.name).append(' ').append(e.mb).append('M');
             }
-            top = new Top(names, mb, MemLogic.topLine(shortNames, mb, MemLogic.OVERLAY_TOP_COUNT),
+            top = new Top(names, panelLabels, mb, MemLogic.topLine(shortNames, mb, MemLogic.OVERLAY_TOP_COUNT),
                     SystemClock.elapsedRealtime(), source);
             topStatus = "ok";
             topFailureLogged = false;
             Log.i(TAG, log.toString());
             Handler h = handler;
             if (h != null) h.post(this::refreshOverlay);
+            pushPanel();
         } catch (Exception e) {
             topRetryAtMs = SystemClock.elapsedRealtime() + MemLogic.TOP_RETRY_AFTER_FAILURE_MS;
             topStatus = "error";
+            pushPanel();
             if (!topFailureLogged) {
                 topFailureLogged = true;
                 Log.w(TAG, "執行 dumpsys 失敗：" + e);
@@ -460,21 +571,19 @@ final class MemMonitor {
         }
     }
 
-    /** 浮窗用的 App 名稱（API 28 沒有套件可見性限制）；結果快取。 */
-    private String label(String processName) {
-        String pkg = MemLogic.packageOf(processName);
+    /** App 名稱（PackageManager.getApplicationLabel；API 28 沒有套件可見性限制）；查不到為空字串。結果快取。 */
+    private String label(String pkg) {
         String cached = labels.get(pkg);
         if (cached != null) return cached;
-        String label = null;
+        String label = "";
         try {
             PackageManager pm = context.getPackageManager();
             label = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)));
         } catch (Exception ignored) {
         }
-        String s = MemLogic.shortLabel(label, pkg);
         if (labels.size() >= 64) labels.clear();
-        labels.put(pkg, s);
-        return s;
+        labels.put(pkg, label);
+        return label;
     }
 
     // ---- AVDMEM01 回應（交握執行緒呼叫）----
