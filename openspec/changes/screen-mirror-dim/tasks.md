@@ -10,5 +10,5 @@
 ## 3. 發布流程
 
 - [x] 3.1 本機：`testDebugUnitTest`、`assembleDebug`、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
 - [ ] 3.3 實機：授權流程、調暗與還原、自己調亮度後不蓋回、強制關閉後還原。
