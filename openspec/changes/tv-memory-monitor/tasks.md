@@ -13,5 +13,5 @@
 ## 3. 驗證與發布
 
 - [x] 3.1 本機：JUnit（純 Java 類別 36 項）、以 Android 框架 jar 編譯 tvreceiver 全部原始碼、`npm test`（615 項）、`vue-tsc`、`npm run build`。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 APK 與 MSI。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功（APK、MSI）；進版 v1.0.171、PR #28 合併；Release v1.0.171 含 AVD APK、MSI 與 TVReceiver_1.0.171.apk（89,127 bytes，比 1.0.170 多約 18 KB）。
 - [ ] 3.3 實機（使用者）：授權浮窗與 DUMP、壓測黃紅、遲滯、PSS ≤ 5 MB、AVDMEM01、串流 fps、重開機恢復。

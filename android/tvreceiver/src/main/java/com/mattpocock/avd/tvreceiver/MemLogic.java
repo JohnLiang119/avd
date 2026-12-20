@@ -5,8 +5,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -50,15 +52,16 @@ final class MemLogic {
     static final long TOP_RETRY_AFTER_FAILURE_MS = 10 * 60_000;
     /** 前幾名超過這麼久就不再顯示在浮窗上（JSON 照給並附 topAge）。 */
     static final long TOP_SHOW_MAX_AGE_MS = 5 * 60_000;
-    static final int TOP_COUNT = 3;
+    /** 等待畫面明細與 AVDMEM01 的 top 最多幾筆（同一個 App 合併後；tv-memory-panel-detail）。 */
+    static final int TOP_COUNT = 8;
+    /** 解析 dumpsys 時最多保留幾個程序（合併前）。 */
+    static final int PARSE_MAX_PROCESSES = 200;
     static final int OVERLAY_TOP_COUNT = 2;
     /**
      * 浮窗名稱的最大寬度（半形字為 1、全形字為 2；tv-memory-panel D3）：中文約 8 個字，英文 16 個字母
      * （1.0.171 以固定 8 個字截斷，SmartTube 會被截成 SmartTub）。
      */
     static final int LABEL_MAX_WIDTH = 16;
-    /** 等待畫面記憶體區塊的名稱最大寬度：中文 14 個字。 */
-    static final int PANEL_LABEL_MAX_WIDTH = 28;
 
     // ---- 浮窗（D5、D6）----
 
@@ -213,12 +216,46 @@ final class MemLogic {
 
     static final class TopEntry {
         final String name;
+        /** 保留 kB 精度，合併多個程序時才不會累積捨去誤差。 */
+        final long kb;
         final int mb;
 
-        TopEntry(String name, int mb) {
+        TopEntry(String name, long kb) {
             this.name = name;
-            this.mb = mb;
+            this.kb = kb;
+            this.mb = (int) Math.min(Integer.MAX_VALUE, kb / 1024);
         }
+    }
+
+    /** 程序名稱 → 所屬套件（MemMonitor 以 PackageManager 解析）。 */
+    interface PackageResolver {
+        String packageOf(String processName);
+    }
+
+    /**
+     * 同一個 App 的多個程序合併成一筆（kB 相加），依 MB 由大到小取前 max 筆；名稱為套件名（tv-memory-panel-detail D2）。
+     * resolver 為 null 或回傳空值時以冒號前的名稱為套件。同 MB 依第一次出現的順序。
+     */
+    static List<TopEntry> mergeByPackage(List<TopEntry> entries, PackageResolver resolver, int max) {
+        LinkedHashMap<String, Long> sums = new LinkedHashMap<>();
+        for (TopEntry e : entries) {
+            String pkg = resolver == null ? null : resolver.packageOf(e.name);
+            if (pkg == null || pkg.isEmpty()) pkg = packageOf(e.name);
+            Long prev = sums.get(pkg);
+            sums.put(pkg, (prev == null ? 0L : prev) + e.kb);
+        }
+        List<TopEntry> out = new ArrayList<>(sums.size());
+        for (Map.Entry<String, Long> en : sums.entrySet()) out.add(new TopEntry(en.getKey(), en.getValue()));
+        Collections.sort(out, (a, b) -> Long.compare(b.kb, a.kb)); // 穩定排序
+        return out.size() > max ? new ArrayList<>(out.subList(0, Math.max(0, max))) : out;
+    }
+
+    /** 「com.google.android.gms.persistent」→「com.google.android.gms」；只剩兩段（如 com.foo）時回傳 null。 */
+    static String parentName(String name) {
+        if (name == null) return null;
+        int last = name.lastIndexOf('.');
+        if (last <= 0 || name.indexOf('.') == last) return null;
+        return name.substring(0, last);
     }
 
     static final class TopResult {
@@ -306,11 +343,11 @@ final class MemLogic {
             int i = line.indexOf(LAST_PSS);
             if (i >= 0 && current != null) {
                 long kb = parseSizeKb(line, i + LAST_PSS.length());
-                if (kb >= 0 && isUserProcess(current)) all.add(new TopEntry(current, (int) Math.min(Integer.MAX_VALUE, kb / 1024)));
+                if (kb >= 0 && isUserProcess(current)) all.add(new TopEntry(current, kb));
                 current = null;
             }
         }
-        Collections.sort(all, (a, b) -> Integer.compare(b.mb, a.mb)); // 穩定排序：同 MB 依原順序
+        Collections.sort(all, (a, b) -> Long.compare(b.kb, a.kb)); // 穩定排序：同大小依原順序
         for (int i = 0; i < all.size() && i < max; i++) r.entries.add(all.get(i));
         return r;
     }
@@ -377,7 +414,7 @@ final class MemLogic {
         int p = rest.indexOf(" (pid ");
         String name = (p >= 0 ? rest.substring(0, p) : rest).trim();
         if (name.isEmpty()) return null;
-        return new TopEntry(name, (int) Math.min(Integer.MAX_VALUE, kb / 1024));
+        return new TopEntry(name, kb);
     }
 
     /** 使用者看得懂、能處理的程序：略過 system（system_server）與原生程序（名稱以 / 開頭或不含 .）。 */
@@ -401,10 +438,13 @@ final class MemLogic {
         return truncateByWidth(s, LABEL_MAX_WIDTH);
     }
 
-    /** 等待畫面用的名稱：App 名稱，查不到才用完整套件名；超過 PANEL_LABEL_MAX_WIDTH 截斷加「…」。 */
+    /**
+     * 等待畫面用的名稱：App 名稱，查不到才用完整套件名。不在這裡截字：
+     * 由 TextView 依實際繪製寬度在超出欄寬時才以「…」截斷（tv-memory-panel-detail D1）。
+     */
     static String panelLabel(String label, String pkg) {
         String s = cleanLabel(label);
-        return truncateByWidth(s.isEmpty() ? pkg : s, PANEL_LABEL_MAX_WIDTH);
+        return s.isEmpty() ? pkg : s;
     }
 
     private static String cleanLabel(String label) {
@@ -472,9 +512,9 @@ final class MemLogic {
         return totalMb <= 0 ? "交換區 無" : "交換區 " + usedMb + "／" + totalMb + " MB";
     }
 
-    /** 「SmartTube　144 MB」。 */
-    static String panelTopLine(String label, int mb) {
-        return label + "\u3000" + mb + " MB";
+    /** 明細右側的數字「144 MB」（名稱與數字分開排版，數字靠右；tv-memory-panel-detail D1）。 */
+    static String panelMb(int mb) {
+        return mb + " MB";
     }
 
     /** 「HGTV 118M　Netflix 115M」（全形空白分隔），最多 count 名；沒有資料回傳 null。 */

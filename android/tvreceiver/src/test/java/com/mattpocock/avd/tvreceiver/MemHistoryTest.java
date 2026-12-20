@@ -79,30 +79,4 @@ public class MemHistoryTest {
         h.record(BASE + 60_000, 100_000, MemLogic.GREEN);
         assertEquals(Short.MAX_VALUE, h.get(0)[1]);
     }
-
-    @Test
-    public void copyRecentOldestFirstWithinWindow() {
-        MemHistory h = new MemHistory(100);
-        for (int m = 0; m < 70; m++) h.record(BASE + m * 60_000L, 600 - m, m < 65 ? MemLogic.GREEN : MemLogic.YELLOW);
-        long now = BASE + 69 * 60_000L + 5_000;
-        long[] minutes = new long[60];
-        int[] avail = new int[60];
-        byte[] levels = new byte[60];
-        int n = h.copyRecent(now, 60, minutes, avail, levels);
-        assertEquals(60, n);
-        assertEquals(BASE / 60_000 + 10, minutes[0]); // 最舊的是第 10 分鐘
-        assertEquals(590, avail[0]);
-        assertEquals(BASE / 60_000 + 69, minutes[59]); // 最新的在最後
-        assertEquals(531, avail[59]);
-        assertEquals(MemLogic.YELLOW, levels[59]);
-        assertEquals(MemLogic.GREEN, levels[54]);
-        // 不足 60 筆：只複製現有的
-        MemHistory few = new MemHistory(10);
-        few.record(BASE, 700, MemLogic.GREEN);
-        few.record(BASE + 60_000L, 650, MemLogic.GREEN);
-        assertEquals(2, few.copyRecent(BASE + 60_000L, 60, minutes, avail, levels));
-        assertEquals(700, avail[0]);
-        assertEquals(650, avail[1]);
-        assertEquals(0, new MemHistory(10).copyRecent(BASE, 60, minutes, avail, levels));
-    }
 }

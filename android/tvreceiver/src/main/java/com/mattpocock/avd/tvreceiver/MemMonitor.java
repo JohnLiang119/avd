@@ -150,6 +150,8 @@ final class MemMonitor {
     private boolean meminfoServiceMissing;
     /** 套件名 → App 名稱（查不到為空字串）；只在 avd-mem-top 使用（topRunning 保證一次一個）。 */
     private final HashMap<String, String> labels = new HashMap<>();
+    /** 程序名稱 → 套件名；只在 avd-mem-top 使用。 */
+    private final HashMap<String, String> processPackages = new HashMap<>();
     /** 等待畫面可見時才有值（主執行緒設定）。 */
     private volatile PanelListener panelListener;
     private volatile long sampledAtMs;
@@ -237,11 +239,6 @@ final class MemMonitor {
         long now = SystemClock.elapsedRealtime();
         if (t == null || now - t.atMs >= MemLogic.TOP_MIN_INTERVAL_MS) lastTopStartMs = -MemLogic.TOP_MIN_INTERVAL_MS;
         pollNow();
-    }
-
-    /** 最近 minutes 分鐘的每分鐘紀錄（折線圖），由舊到新複製進呼叫端的陣列。 */
-    int copyHistory(int minutes, long[] minuteOut, int[] availOut, byte[] levelOut) {
-        return history.copyRecent(System.currentTimeMillis(), minutes, minuteOut, availOut, levelOut);
     }
 
     /** 把目前的明細推給畫面（任何執行緒都可呼叫）。 */
@@ -491,7 +488,9 @@ final class MemMonitor {
         try {
             p.getOutputStream().close();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                return oom ? MemLogic.parseTopOom(r, MemLogic.TOP_COUNT) : MemLogic.parseTopPss(r, MemLogic.TOP_COUNT);
+                // 讀出所有使用者程序（合併同一個 App 之前不能先截前幾名）
+                return oom ? MemLogic.parseTopOom(r, MemLogic.PARSE_MAX_PROCESSES)
+                        : MemLogic.parseTopPss(r, MemLogic.PARSE_MAX_PROCESSES);
             }
         } finally {
             if (h != null) h.removeCallbacks(killer);
@@ -534,17 +533,21 @@ final class MemMonitor {
                 }
                 return;
             }
-            int n = res.entries.size();
+            // 同一個 App 的程序合併成一筆（tv-memory-panel-detail D2），只保留前 TOP_COUNT 筆
+            java.util.List<MemLogic.TopEntry> merged =
+                    MemLogic.mergeByPackage(res.entries, this::resolvePackage, MemLogic.TOP_COUNT);
+            int n = merged.size();
             String[] names = new String[n];
             String[] shortNames = new String[n];
             String[] panelLabels = new String[n];
             int[] mb = new int[n];
-            StringBuilder log = new StringBuilder("記憶體前幾名（").append(source).append("）：");
+            StringBuilder log = new StringBuilder("記憶體前幾名（").append(source).append("，")
+                    .append(res.entries.size()).append(" 個程序合併為 ").append(n).append(" 個 App）：");
             for (int i = 0; i < n; i++) {
-                MemLogic.TopEntry e = res.entries.get(i);
+                MemLogic.TopEntry e = merged.get(i);
                 names[i] = e.name;
                 mb[i] = e.mb;
-                String pkg = MemLogic.packageOf(e.name);
+                String pkg = e.name; // 合併後已是套件名
                 String appLabel = label(pkg);
                 shortNames[i] = MemLogic.shortLabel(appLabel, pkg);
                 panelLabels[i] = MemLogic.panelLabel(appLabel, pkg);
@@ -568,6 +571,38 @@ final class MemMonitor {
             }
         } finally {
             topRunning.set(false);
+        }
+    }
+
+    /**
+     * 程序名稱 → 所屬套件（tv-memory-panel-detail D2）：先取冒號前；不是已安裝的套件時去掉最後一段再試
+     * （com.google.android.gms.persistent → com.google.android.gms），最多 4 次。都找不到用冒號前的名稱。結果快取。
+     */
+    private String resolvePackage(String processName) {
+        String cached = processPackages.get(processName);
+        if (cached != null) return cached;
+        String base = MemLogic.packageOf(processName);
+        String found = base;
+        PackageManager pm = context.getPackageManager();
+        String candidate = base;
+        for (int i = 0; i < 4 && candidate != null; i++) {
+            if (isInstalled(pm, candidate)) {
+                found = candidate;
+                break;
+            }
+            candidate = MemLogic.parentName(candidate);
+        }
+        if (processPackages.size() >= 128) processPackages.clear();
+        processPackages.put(processName, found);
+        return found;
+    }
+
+    private static boolean isInstalled(PackageManager pm, String pkg) {
+        try {
+            pm.getApplicationInfo(pkg, 0);
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 

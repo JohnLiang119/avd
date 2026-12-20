@@ -59,24 +59,6 @@ final class MemHistory {
     }
 
     /**
-     * 把最近 minutes 分鐘（含目前這一分鐘）的紀錄由舊到新複製進呼叫端的陣列（等待畫面的折線圖，tv-memory-panel D4），
-     * 不配置物件；回傳筆數（不超過陣列長度）。
-     */
-    synchronized int copyRecent(long nowWallMs, int minutes, long[] minuteOut, int[] availOut, byte[] levelOut) {
-        long from = nowWallMs / 60_000 - minutes + 1;
-        int max = Math.min(minutes, Math.min(minuteOut.length, Math.min(availOut.length, levelOut.length)));
-        int count = 0;
-        while (count < size && count < max && minute[indexFromNewest(count)] >= from) count++;
-        for (int i = 0; i < count; i++) {
-            int idx = indexFromNewest(count - 1 - i);
-            minuteOut[i] = minute[idx];
-            availOut[i] = avail[idx];
-            levelOut[i] = level[idx];
-        }
-        return count;
-    }
-
-    /**
      * 以 JSON 陣列 [[Unix 秒, 可用 MB], ...]（由舊到新）寫出最近 minutes 分鐘（含目前這一分鐘）的紀錄。
      */
     synchronized void appendRecentJson(StringBuilder sb, long nowWallMs, int minutes) {
