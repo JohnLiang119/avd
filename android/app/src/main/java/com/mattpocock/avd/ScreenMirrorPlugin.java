@@ -30,7 +30,9 @@ import org.json.JSONObject;
         name = "ScreenMirror",
         permissions = {
                 // 通知列的狀態與「停止」鈕；被拒時照常投放，只是少了通知
-                @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})
+                @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS}),
+                // 擷取手機播放的聲音送到電視（screen-mirror-audio）；被拒時只投畫面
+                @Permission(alias = "microphone", strings = {Manifest.permission.RECORD_AUDIO})
         }
 )
 public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.StatusListener {
@@ -74,12 +76,27 @@ public class ScreenMirrorPlugin extends Plugin implements ScreenMirrorService.St
             requestPermissionForAlias("notifications", call, "notificationPermissionResult");
             return;
         }
-        requestCapture(call);
+        requestMicrophone(call);
     }
 
     @PermissionCallback
     private void notificationPermissionResult(PluginCall call) {
-        requestCapture(call); // 不論是否允許通知都繼續
+        requestMicrophone(call); // 不論是否允許通知都繼續
+    }
+
+    /** Android 10 起才能擷取其他 App 的聲音；先要錄音權限，再要螢幕擷取（服務啟動時就要決定前景服務類型）。 */
+    private void requestMicrophone(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "microphonePermissionResult");
+            return;
+        }
+        requestCapture(call);
+    }
+
+    @PermissionCallback
+    private void microphonePermissionResult(PluginCall call) {
+        requestCapture(call); // 被拒時照常投畫面，電視無聲
     }
 
     private void requestCapture(PluginCall call) {

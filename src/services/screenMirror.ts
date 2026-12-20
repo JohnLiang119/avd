@@ -21,11 +21,15 @@ export interface MirrorStatus {
   height: number;
   /** 最近一秒實際送出的影格數 */
   fps: number;
+  /** 聲音正從電視播出（screen-mirror-audio） */
+  audio: boolean;
+  /** 電視沒有聲音的原因（例如「未允許錄音」）；有聲或未連上時為空 */
+  audioNote: string;
   message: string;
 }
 
 export const IDLE_MIRROR_STATUS: MirrorStatus = {
-  active: false, state: 'stopped', tvName: '', width: 0, height: 0, fps: 0, message: '',
+  active: false, state: 'stopped', tvName: '', width: 0, height: 0, fps: 0, audio: false, audioNote: '', message: '',
 };
 
 const STATES: MirrorState[] = ['searching', 'connected', 'stopped', 'error'];
@@ -46,6 +50,8 @@ export function toMirrorStatus(data: unknown): MirrorStatus {
     width: nonNegativeInt(d.width),
     height: nonNegativeInt(d.height),
     fps: nonNegativeInt(d.fps),
+    audio: d.audio === true,
+    audioNote: typeof d.audioNote === 'string' ? d.audioNote : '',
     message: typeof d.message === 'string' ? d.message : '',
   };
 }
@@ -55,7 +61,8 @@ export function describeMirrorStatus(s: MirrorStatus): string {
   if (!s.active) return s.message ? `投螢幕：${s.message}` : '';
   if (s.state === 'connected' && s.width > 0 && s.height > 0) {
     const name = s.tvName.trim() || '電視';
-    return `投螢幕：${name}　送出 ${s.width}×${s.height}${s.fps > 0 ? ` @${s.fps}` : ''}`;
+    const sound = s.audio ? '　有聲' : s.audioNote ? `　電視無聲：${s.audioNote}` : '';
+    return `投螢幕：${name}　送出 ${s.width}×${s.height}${s.fps > 0 ? ` @${s.fps}` : ''}${sound}`;
   }
   if (s.state === 'error') return `投螢幕：${s.message || '發生錯誤'}`;
   return `投螢幕：${s.message || '尋找電視上的「AVD 鏡頭接收」…'}（熱點保持開啟）`;

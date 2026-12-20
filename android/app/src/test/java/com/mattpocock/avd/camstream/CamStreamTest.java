@@ -217,4 +217,36 @@ public class CamStreamTest {
         assertArrayEquals(new int[]{16, 16}, CamStream.fitWithin(5, 5, 1920, 1080));
         assertArrayEquals(new int[]{1920, 1072}, CamStream.fitWithin(0, 0, 1920, 1080));
     }
+
+    @Test
+    public void audioConfigRoundTrip() throws Exception {
+        byte[] asc = {0x11, (byte) 0x90}; // AAC-LC 48 kHz 立體聲
+        byte[] payload = CamStream.encodeAudioConfig(48000, 2, asc, 0, asc.length);
+        assertEquals(5 + 2, payload.length);
+        CamStream.AudioConfig c = CamStream.decodeAudioConfig(payload);
+        assertEquals(48000, c.sampleRate);
+        assertEquals(2, c.channels);
+        assertArrayEquals(asc, c.csd);
+    }
+
+    @Test(expected = java.io.IOException.class)
+    public void audioConfigRejectsBadRate() throws Exception {
+        CamStream.decodeAudioConfig(CamStream.encodeAudioConfig(0, 2, new byte[]{1}, 0, 1));
+    }
+
+    @Test
+    public void audioPacketRoundTrip() throws Exception {
+        byte[] aac = {9, 8, 7, 6, 5};
+        byte[] payload = CamStream.encodeAudio(123_456_789_012L, aac, 1, 3);
+        CamStream.AudioPacket p = CamStream.decodeAudio(payload);
+        assertEquals(123_456_789_012L, p.ptsUs);
+        assertArrayEquals(new byte[]{8, 7, 6}, p.data);
+    }
+
+    @Test
+    public void protocolSupportsAudio() {
+        assertTrue(CamStream.PROTOCOL_VERSION >= 3);
+        assertEquals(7, CamStream.TYPE_AUDIO_CONFIG);
+        assertEquals(8, CamStream.TYPE_AUDIO);
+    }
 }

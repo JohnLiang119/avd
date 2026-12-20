@@ -24,6 +24,9 @@ import java.util.Arrays;
  *   STATE   JSON {recording}
  *   PING    （空）
  *   BYE     （空）
+ *   AUDIO_CONFIG [取樣率 4B][聲道數 1B][AAC AudioSpecificConfig]（proto 3，screen-mirror-audio D1）
+ *   AUDIO        [PTS 微秒 8B][AAC 封包]
+ * 電視交握回應的 audio 為 true 時才送聲音；舊版接收端略過未知型別。
  * </pre>
  */
 public final class CamStream {
@@ -41,12 +44,14 @@ public final class CamStream {
     public static final int TYPE_STATE = 4;
     public static final int TYPE_PING = 5;
     public static final int TYPE_BYE = 6;
+    public static final int TYPE_AUDIO_CONFIG = 7;
+    public static final int TYPE_AUDIO = 8;
 
     public static final int FLAG_KEY_FRAME = 1;
     public static final int FLAG_SEND_TIME = 2;
 
-    /** 協定版本：2 起影格可帶送出時間、交握回報 maxDecode（live-camera-4k）。 */
-    public static final int PROTOCOL_VERSION = 2;
+    /** 協定版本：2 起影格可帶送出時間、交握回報 maxDecode（live-camera-4k）；3 起可收聲音（screen-mirror-audio）。 */
+    public static final int PROTOCOL_VERSION = 3;
 
     /** 沒有送出時間時 {@link Frame#sendTimeMs} 的值。 */
     public static final long NO_TIME = -1;
@@ -76,6 +81,31 @@ public final class CamStream {
             this.keyFrame = keyFrame;
             this.ptsUs = ptsUs;
             this.sendTimeMs = sendTimeMs;
+            this.data = data;
+        }
+    }
+
+    /** 聲音格式（AUDIO_CONFIG）。 */
+    public static final class AudioConfig {
+        public final int sampleRate;
+        public final int channels;
+        /** AAC AudioSpecificConfig（解碼器的 csd-0）。 */
+        public final byte[] csd;
+
+        public AudioConfig(int sampleRate, int channels, byte[] csd) {
+            this.sampleRate = sampleRate;
+            this.channels = channels;
+            this.csd = csd;
+        }
+    }
+
+    /** 一個聲音封包（AUDIO）。 */
+    public static final class AudioPacket {
+        public final long ptsUs;
+        public final byte[] data;
+
+        public AudioPacket(long ptsUs, byte[] data) {
+            this.ptsUs = ptsUs;
             this.data = data;
         }
     }
@@ -163,6 +193,41 @@ public final class CamStream {
     /** 寫出前蓋上送出當下的時間；影格沒有預留送出時間欄位時不動。 */
     public static void stampSendTime(byte[] payload, long sendTimeMs) {
         if (payload != null && payload.length >= 17 && (payload[0] & FLAG_SEND_TIME) != 0) putLong(payload, 9, sendTimeMs);
+    }
+
+    // ---- 聲音（screen-mirror-audio D1）----
+
+    public static byte[] encodeAudioConfig(int sampleRate, int channels, byte[] csd, int offset, int length) {
+        byte[] out = new byte[5 + length];
+        out[0] = (byte) (sampleRate >>> 24);
+        out[1] = (byte) (sampleRate >>> 16);
+        out[2] = (byte) (sampleRate >>> 8);
+        out[3] = (byte) sampleRate;
+        out[4] = (byte) channels;
+        System.arraycopy(csd, offset, out, 5, length);
+        return out;
+    }
+
+    public static AudioConfig decodeAudioConfig(byte[] payload) throws IOException {
+        if (payload.length < 6) throw new IOException("聲音格式過短");
+        int rate = ((payload[0] & 0xFF) << 24) | ((payload[1] & 0xFF) << 16) | ((payload[2] & 0xFF) << 8) | (payload[3] & 0xFF);
+        int channels = payload[4] & 0xFF;
+        if (rate < 8000 || rate > 192000 || channels < 1 || channels > 8) {
+            throw new IOException("聲音格式不合法：" + rate + " Hz " + channels + " 聲道");
+        }
+        return new AudioConfig(rate, channels, Arrays.copyOfRange(payload, 5, payload.length));
+    }
+
+    public static byte[] encodeAudio(long ptsUs, byte[] data, int offset, int length) {
+        byte[] out = new byte[8 + length];
+        putLong(out, 0, ptsUs);
+        System.arraycopy(data, offset, out, 8, length);
+        return out;
+    }
+
+    public static AudioPacket decodeAudio(byte[] payload) throws IOException {
+        if (payload.length < 9) throw new IOException("聲音封包過短");
+        return new AudioPacket(getLong(payload, 0), Arrays.copyOfRange(payload, 8, payload.length));
     }
 
     private static void putLong(byte[] out, int at, long v) {

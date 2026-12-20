@@ -78,6 +78,8 @@ final class ReceiverSession {
     private boolean recording;
     private boolean waitKeyFrame = true;
     private volatile boolean firstFrameShown;
+    /** 投螢幕的聲音（screen-mirror-audio）；手機沒送聲音時為 null。 */
+    private volatile AudioPlayer audio;
 
     // 每秒統計（live-camera-4k）
     private final AtomicInteger statFramesIn = new AtomicInteger();
@@ -138,6 +140,7 @@ final class ReceiverSession {
         synchronized (codecLock) {
             releaseDecoderLocked();
         }
+        releaseAudio();
         ReceiverService.clearIf(this);
         Log.i(TAG, "連線結束：" + reason);
         Listener l = listener;
@@ -179,6 +182,14 @@ final class ReceiverSession {
                         if (l != null) l.onRecording(rec);
                         break;
                     }
+                    case CamStream.TYPE_AUDIO_CONFIG:
+                        onAudioConfig(CamStream.decodeAudioConfig(m.payload));
+                        break;
+                    case CamStream.TYPE_AUDIO: {
+                        AudioPlayer a = audio;
+                        if (a != null) a.offer(CamStream.decodeAudio(m.payload));
+                        break;
+                    }
                     case CamStream.TYPE_BYE:
                         reason = "手機已結束";
                         return;
@@ -192,6 +203,23 @@ final class ReceiverSession {
         } finally {
             close(reason);
         }
+    }
+
+    /** 每次手機開始擷取聲音送一次；建立新的播放器（失敗時只顯示畫面）。 */
+    private void onAudioConfig(CamStream.AudioConfig config) {
+        releaseAudio();
+        if (closed || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            audio = new AudioPlayer(config);
+        } catch (Exception e) {
+            Log.e(TAG, "無法播放聲音 " + config.sampleRate + " Hz " + config.channels + " 聲道：" + e, e);
+        }
+    }
+
+    private void releaseAudio() {
+        AudioPlayer a = audio;
+        audio = null;
+        if (a != null) a.release();
     }
 
     private void onFrame(CamStream.Frame frame) {
@@ -304,6 +332,9 @@ final class ReceiverSession {
             long now = System.currentTimeMillis();
             Log.i(TAG, CamStream.formatStats(statFramesIn.getAndSet(0), statFramesOut.getAndSet(0),
                     statDropped.getAndSet(0), statBytes.getAndSet(0), now - last));
+            AudioPlayer a = audio;
+            String audioStats = a == null ? null : a.takeStats();
+            if (audioStats != null) Log.i(TAG, audioStats);
             last = now;
             long in = lastInputMs, out = lastOutputMs;
             // 最近 1 秒還有送進去，但從上次輸出（或解碼器開啟）起已超過 1 秒沒有任何輸出

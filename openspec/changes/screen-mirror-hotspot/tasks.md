@@ -12,5 +12,5 @@
 ## 3. 發布流程
 
 - [x] 3.1 本機：`testDebugUnitTest`、`assembleDebug`、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
 - [ ] 3.3 實機：微信視頻號、其他 App 的影片；直式與橫式全螢幕；電視中斷與恢復；從通知列停止。

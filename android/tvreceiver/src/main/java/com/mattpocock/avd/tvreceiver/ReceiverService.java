@@ -265,6 +265,7 @@ public class ReceiverService extends Service {
             o.put("proto", CamStream.PROTOCOL_VERSION);
             o.put("maxDecode", dec.maxDecode);
             o.put("decoder", dec.name);
+            o.put("audio", Build.VERSION.SDK_INT >= Build.VERSION_CODES.M); // AudioPlayer 需要 Android 6 // screen-mirror-audio：能播投螢幕的聲音
         } catch (Exception e) {
             Log.e(TAG, "組回應失敗", e);
         }

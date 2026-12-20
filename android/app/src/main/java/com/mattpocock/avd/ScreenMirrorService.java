@@ -8,6 +8,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Point;
 import android.hardware.display.DisplayManager;
@@ -33,6 +35,7 @@ import org.json.JSONObject;
  *   <li>D2：VirtualDisplay 只建一次（Android 14 起同一個 MediaProjection 只能建一次），之後只換 Surface、resize。</li>
  *   <li>D3：送出尺寸依內容方向縮到 1920×1080 以內；手機轉向、分享內容大小改變時重建編碼器。</li>
  *   <li>D4：前景服務（mediaProjection），通知列有「停止」；狀態以 JSON 推給前端。</li>
+ *   <li>screen-mirror-audio D2：連上支援聲音的接收端時同時擷取手機播放的聲音；無法擷取時只投畫面並註明原因。</li>
  * </ul>
  */
 public class ScreenMirrorService extends Service implements HotspotCameraLink.Listener {
@@ -53,7 +56,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     }
 
     private static volatile StatusListener statusListener;
-    private static volatile JSONObject lastStatus = status(false, "stopped", "", 0, 0, 0, "");
+    private static volatile JSONObject lastStatus = status(false, "stopped", "", 0, 0, 0, false, "", "");
 
     static void setStatusListener(StatusListener l) {
         statusListener = l;
@@ -99,6 +102,9 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     private int encodeWidth;
     private int encodeHeight;
     private int sendFps;
+    private ScreenAudioCapture audio;
+    /** 電視沒有聲音的原因；有聲或尚未連上時為空。 */
+    private String audioNote = "";
 
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override
@@ -134,7 +140,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
             return START_NOT_STICKY;
         }
         try {
-            goForeground("尋找電視上的「AVD 鏡頭接收」…");
+            goForeground("尋找電視上的「AVD 鏡頭接收」…", hasRecordAudio());
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
             Intent data = intent.getParcelableExtra(EXTRA_DATA);
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -245,6 +251,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         if (!running) return;
         Log.i(TAG, "已連上電視：" + name);
         attachEncoder();
+        startAudio();
         publish("connected", "");
     }
 
@@ -252,6 +259,8 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     public void onLinkDisconnected(String reason) {
         if (!running) return;
         detachEncoder();
+        stopAudio();
+        audioNote = "";
         publish("searching", "電視已中斷（" + reason + "），重新尋找…");
     }
 
@@ -272,11 +281,61 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         publish("connected", "");
     }
 
+    // ---- 聲音（screen-mirror-audio）----
+
+    private boolean hasRecordAudio() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** 連上電視後開始擷取聲音；做不到時記下原因，照常只投畫面。 */
+    private void startAudio() {
+        stopAudio();
+        final HotspotCameraLink l = link;
+        if (l == null || projection == null) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            audioNote = "手機需 Android 10 以上";
+        } else if (!hasRecordAudio()) {
+            audioNote = "未允許錄音";
+        } else if (!l.tvSupportsAudio()) {
+            audioNote = "請更新電視上的 AVD 鏡頭接收";
+        } else {
+            try {
+                ScreenAudioCapture a = new ScreenAudioCapture(projection, new ScreenAudioCapture.Sink() {
+                    @Override
+                    public void onAudioConfig(int sampleRate, int channels, byte[] csd, int offset, int length) {
+                        l.sendAudioConfig(sampleRate, channels, csd, offset, length);
+                    }
+
+                    @Override
+                    public void onAudio(long ptsUs, byte[] data, int offset, int length) {
+                        l.sendAudio(ptsUs, data, offset, length);
+                    }
+                });
+                a.start();
+                audio = a;
+                audioNote = "";
+                return;
+            } catch (Exception e) {
+                Log.e(TAG, "無法擷取聲音，只投畫面", e);
+                audioNote = "無法擷取聲音";
+            }
+        }
+        Log.i(TAG, "電視無聲：" + audioNote);
+    }
+
+    private void stopAudio() {
+        ScreenAudioCapture a = audio;
+        audio = null;
+        if (a != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) a.stop(); // 只在 Android 10 起建立
+    }
+
     // ---- 結束 ----
 
     private void finish(String message) {
         boolean wasRunning = running;
         running = false;
+        stopAudio();
+        audioNote = "";
         if (link != null) {
             link.stop(); // 電視收起畫面（BYE）
             link.releaseEncoder();
@@ -305,7 +364,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         sendFps = 0;
         if (message != null || wasRunning) {
             lastStatus = status(false, message != null && message.startsWith("無法") ? "error" : "stopped",
-                    "", 0, 0, 0, message == null ? "已停止投螢幕" : message);
+                    "", 0, 0, 0, false, "", message == null ? "已停止投螢幕" : message);
             StatusListener l = statusListener;
             if (l != null) main.post(() -> l.onMirrorStatus(lastStatus));
         }
@@ -319,7 +378,7 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
     // ---- 狀態與通知 ----
 
     private static JSONObject status(boolean active, String state, String tvName, int width, int height, int fps,
-                                     String message) {
+                                     boolean audio, String audioNote, String message) {
         JSONObject o = new JSONObject();
         try {
             o.put("active", active);
@@ -328,6 +387,8 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
             o.put("width", width);
             o.put("height", height);
             o.put("fps", fps);
+            o.put("audio", audio);
+            o.put("audioNote", audioNote);
             o.put("message", message);
         } catch (Exception ignored) {
         }
@@ -338,14 +399,17 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
         if (!running) return;
         boolean connected = link != null && link.isConnected();
         String name = connected ? link.tvName() : "";
+        boolean withAudio = connected && audio != null;
+        String note = connected ? audioNote : "";
         JSONObject s = status(true, state, name, connected ? encodeWidth : 0, connected ? encodeHeight : 0,
-                connected ? sendFps : 0, message);
+                connected ? sendFps : 0, withAudio, note, message);
         lastStatus = s;
         StatusListener l = statusListener;
         if (l != null) l.onMirrorStatus(s);
         String text = connected && encodeWidth > 0
                 ? "投到 " + (name.isEmpty() ? "電視" : name) + "　" + encodeWidth + "×" + encodeHeight
                 + (sendFps > 0 ? " @" + sendFps : "")
+                + (withAudio ? "　有聲" : note.isEmpty() ? "" : "　電視無聲：" + note)
                 : (message == null || message.isEmpty() ? "尋找電視上的「AVD 鏡頭接收」…" : message);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) nm.notify(NOTIFICATION_ID, buildNotification(text));
@@ -378,9 +442,16 @@ public class ScreenMirrorService extends Service implements HotspotCameraLink.Li
                 .build();
     }
 
-    private void goForeground(String text) {
+    /**
+     * Android 14 起前景服務錄音需要 microphone 類型；但沒有錄音權限時宣告 microphone 會被系統拒絕啟動，
+     * 所以只在已允許錄音時加上（screen-mirror-audio D2）。
+     */
+    private void goForeground(String text, boolean withMicrophone) {
         Notification n = buildNotification(text);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && withMicrophone) {
+            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } else {
             startForeground(NOTIFICATION_ID, n);
