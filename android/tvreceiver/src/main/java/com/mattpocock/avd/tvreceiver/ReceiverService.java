@@ -19,16 +19,22 @@ import com.mattpocock.avd.camstream.CamStream;
 
 import org.json.JSONObject;
 
+import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Arrays;
 
 /**
  * 常駐監聽 8765 埠（OpenSpec live-camera-hotspot design.md D2、D6）。
  *
  * 手機連上並送出正確的開頭標記後，回一行 JSON（名稱、螢幕寬高），建立 {@link ReceiverSession}，
  * 並開啟全螢幕的 {@link ReceiverActivity}。同時只服務一支手機：新連線取代舊連線（電視的硬體解碼器只能開一個）。
+ *
+ * 同一個程序內另有記憶體監控 {@link MemMonitor}（OpenSpec tv-memory-monitor）；開頭標記為 AVDMEM01 的連線
+ * 回一行記憶體狀態 JSON 後關閉，不影響影像連線。
  */
 public class ReceiverService extends Service {
 
@@ -46,6 +52,7 @@ public class ReceiverService extends Service {
     private ServerSocket server;
     private Thread acceptThread;
     private volatile boolean running;
+    private MemMonitor memMonitor;
 
     static void start(Context context) {
         Intent intent = new Intent(context, ReceiverService.class);
@@ -69,6 +76,14 @@ public class ReceiverService extends Service {
     public void onCreate() {
         super.onCreate();
         goForeground();
+        try {
+            memMonitor = new MemMonitor(this);
+            memMonitor.start();
+        } catch (Exception e) {
+            // 監控失敗不能影響鏡頭接收
+            memMonitor = null;
+            Log.e(TAG, "記憶體監控無法啟動", e);
+        }
         running = true;
         acceptThread = new Thread(this::acceptLoop, "avd-receiver-accept");
         acceptThread.start();
@@ -88,6 +103,7 @@ public class ReceiverService extends Service {
         }
         ReceiverSession s = current;
         if (s != null) s.close("接收服務已停止");
+        if (memMonitor != null) memMonitor.stop();
         super.onDestroy();
     }
 
@@ -155,7 +171,13 @@ public class ReceiverService extends Service {
                 Log.w(TAG, "無法設定接收緩衝", e);
             }
             socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
-            if (!CamStream.readMagic(socket.getInputStream())) {
+            // 開頭 8 位元組分辨：AVDCAM01 影像、AVDMEM01 記憶體查詢（tv-memory-monitor D9）
+            byte[] head = readHead(socket.getInputStream());
+            if (Arrays.equals(head, MemLogic.MAGIC)) {
+                replyMemory(socket);
+                return;
+            }
+            if (!Arrays.equals(head, CamStream.MAGIC)) {
                 Log.w(TAG, "不是 AVD 的連線，關閉：" + socket.getInetAddress());
                 socket.close();
                 return;
@@ -188,6 +210,36 @@ public class ReceiverService extends Service {
             startActivity(intent);
         } catch (Exception e) {
             Log.w(TAG, "無法開啟全螢幕畫面", e);
+        }
+    }
+
+    private static byte[] readHead(InputStream in) throws IOException {
+        byte[] head = new byte[CamStream.MAGIC.length];
+        new DataInputStream(in).readFully(head);
+        return head;
+    }
+
+    /** 回一行記憶體狀態 JSON 後關閉；先送 FIN 並讀掉對方多送的位元組，避免以 RST 關閉而讓對方收不到回應。 */
+    private void replyMemory(Socket socket) {
+        try {
+            MemMonitor m = memMonitor;
+            CamStream.writeHello(socket.getOutputStream(), m != null ? m.json() : "{\"error\":\"monitor unavailable\"}");
+            socket.shutdownOutput();
+            socket.setSoTimeout(1000);
+            InputStream in = socket.getInputStream();
+            byte[] drain = new byte[256];
+            for (int total = 0; total < 4096; ) {
+                int r = in.read(drain);
+                if (r < 0) break;
+                total += r;
+            }
+        } catch (Exception e) {
+            // 對方先關閉或逾時都正常
+        } finally {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 

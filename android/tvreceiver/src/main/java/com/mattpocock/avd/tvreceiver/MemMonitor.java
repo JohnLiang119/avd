@@ -1,0 +1,508 @@
+package com.mattpocock.avd.tvreceiver;
+
+import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.Process;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * 電視記憶體監控（OpenSpec tv-memory-monitor），在 {@link ReceiverService} 的程序內執行，不新增服務或程序。
+ *
+ * 一條低優先權執行緒「avd-mem」每 5 秒（串流中 10 秒、螢幕關閉或螢幕保護 30 秒）讀 /proc/meminfo，
+ * 依遲滯規則分級、寫入每分鐘一筆的環狀紀錄，並更新右上角浮窗。第一版只監控，不關閉任何 App。
+ */
+final class MemMonitor {
+
+    private static final String TAG = ReceiverService.TAG;
+
+    private static final String PERMISSION_DUMP = "android.permission.DUMP";
+
+    /** 前幾名的一次結果（不可變）。 */
+    private static final class Top {
+        final String[] names;
+        final int[] mb;
+        /** 浮窗第二行；沒有時為 null。 */
+        final String line;
+        final long atMs;
+        /** "meminfo" 或 "oom"。 */
+        final String source;
+
+        Top(String[] names, int[] mb, String line, long atMs, String source) {
+            this.names = names;
+            this.mb = mb;
+            this.line = line;
+            this.atMs = atMs;
+            this.source = source;
+        }
+    }
+
+    private final Context context;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ActivityManager am;
+    private final ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
+    private final byte[] buf = new byte[4096];
+    private final long[] kb = new long[4];
+    private final MemLogic.LevelTracker tracker = new MemLogic.LevelTracker();
+    private final MemHistory history = new MemHistory(MemLogic.HISTORY_CAPACITY);
+    /** 只在主執行緒使用。 */
+    private final MemOverlay overlay;
+
+    private HandlerThread thread;
+    private volatile Handler handler;
+    private BroadcastReceiver screenReceiver;
+    private volatile boolean running;
+    private volatile boolean screenOff;
+    private volatile boolean dreaming;
+
+    // ---- 以下只在監控執行緒使用 ----
+    private RandomAccessFile meminfo;
+    private int lastLoggedLevel = -1;
+    private long overlayRetryAt;
+    private int shownLevel = -2;
+    private int shownAvail = -2;
+    private String shownTop;
+    private long lastShiftMs;
+    private long lastTopStartMs = -MemLogic.TOP_MIN_INTERVAL_MS;
+
+    /** 主執行緒寫入。 */
+    private volatile boolean overlayAttached;
+
+    // ---- 最新取樣（監控執行緒寫入、交握執行緒讀取，以 this 同步）----
+    private int availMb = -1;
+    private int totalMb = -1;
+    private int swapTotalMb;
+    private int swapUsedMb;
+    private int level = -1;
+    private boolean lowMemory;
+    private int thresholdMb = -1;
+    private long pollMs = MemLogic.POLL_NORMAL_MS;
+
+    // ---- 前幾名（一次性執行緒 avd-mem-top，同時只有一個）----
+    private final AtomicBoolean topRunning = new AtomicBoolean();
+    private volatile Top top;
+    private volatile long topRetryAtMs;
+    private volatile String topStatus = "notRun";
+    private boolean topFailureLogged;
+    /** meminfo 服務找不到（SELinux）後改用 dumpsys activity oom；只在 avd-mem-top 使用。 */
+    private boolean meminfoServiceMissing;
+    /** 套件名 → 浮窗短名稱；只在 avd-mem-top 使用（topRunning 保證一次一個）。 */
+    private final HashMap<String, String> labels = new HashMap<>();
+
+    /** 在主執行緒建立（浮窗的 View 在這裡建立）。 */
+    MemMonitor(Context context) {
+        this.context = context;
+        am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        overlay = new MemOverlay(context);
+    }
+
+    void start() {
+        if (running) return;
+        running = true;
+        thread = new HandlerThread("avd-mem", Process.THREAD_PRIORITY_BACKGROUND);
+        thread.start();
+        Handler h = new Handler(thread.getLooper());
+        handler = h;
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            screenOff = pm != null && !pm.isInteractive();
+        } catch (Exception ignored) {
+        }
+        screenReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent intent) {
+                onScreenEvent(intent.getAction());
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_DREAMING_STARTED);
+        filter.addAction(Intent.ACTION_DREAMING_STOPPED);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(screenReceiver, filter, null, h, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                context.registerReceiver(screenReceiver, filter, null, h);
+            }
+        } catch (Exception e) {
+            screenReceiver = null;
+            Log.w(TAG, "無法監聽螢幕狀態，固定以一般間隔取樣：" + e);
+        }
+        lastShiftMs = SystemClock.elapsedRealtime();
+        h.post(tick);
+        Log.i(TAG, "記憶體監控啟動（綠 ≥ " + MemLogic.YELLOW_BELOW_MB + "M、紅 < " + MemLogic.RED_BELOW_MB + "M）");
+    }
+
+    /** 在主執行緒呼叫（Service.onDestroy）。 */
+    void stop() {
+        if (!running) return;
+        running = false;
+        if (screenReceiver != null) {
+            try {
+                context.unregisterReceiver(screenReceiver);
+            } catch (Exception ignored) {
+            }
+            screenReceiver = null;
+        }
+        Handler h = handler;
+        if (h != null) {
+            h.removeCallbacksAndMessages(null);
+            h.post(this::closeMeminfo);
+        }
+        if (thread != null) thread.quitSafely();
+        overlay.detach();
+        overlayAttached = false;
+    }
+
+    // ---- 螢幕狀態（監控執行緒）----
+
+    private void onScreenEvent(String action) {
+        if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+            screenOff = true;
+        } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+            screenOff = false;
+            pollNow();
+        } else if (Intent.ACTION_DREAMING_STARTED.equals(action)) {
+            dreaming = true;
+        } else if (Intent.ACTION_DREAMING_STOPPED.equals(action)) {
+            dreaming = false;
+            pollNow();
+        }
+    }
+
+    private void pollNow() {
+        Handler h = handler;
+        if (h == null || !running) return;
+        h.removeCallbacks(tick);
+        h.post(tick);
+    }
+
+    // ---- 取樣（監控執行緒）----
+
+    private final Runnable tick = this::tick;
+
+    private void tick() {
+        if (!running) return;
+        long now = SystemClock.elapsedRealtime();
+        boolean streaming = ReceiverService.current() != null;
+        boolean off = screenOff || dreaming;
+        try {
+            sample(now, streaming, off);
+        } catch (Exception e) {
+            Log.w(TAG, "記憶體取樣失敗：" + e);
+        }
+        long interval = MemLogic.pollInterval(off, streaming);
+        synchronized (this) {
+            pollMs = interval;
+        }
+        Handler h = handler;
+        if (h != null && running) h.postDelayed(tick, interval);
+    }
+
+    private void sample(long now, boolean streaming, boolean off) {
+        int n = readMeminfo();
+        long totalKb = -1, availKb = -1, swapTotalKb = 0, swapFreeKb = 0;
+        if (n > 0) {
+            MemLogic.parseMeminfo(buf, n, kb);
+            totalKb = kb[MemLogic.MEM_TOTAL];
+            availKb = kb[MemLogic.MEM_AVAILABLE];
+            swapTotalKb = Math.max(0, kb[MemLogic.SWAP_TOTAL]);
+            swapFreeKb = Math.max(0, kb[MemLogic.SWAP_FREE]);
+        }
+        boolean gotInfo = false;
+        try {
+            am.getMemoryInfo(memoryInfo);
+            gotInfo = true;
+        } catch (Exception e) {
+            Log.w(TAG, "getMemoryInfo 失敗：" + e);
+        }
+        if (availKb < 0 && gotInfo) availKb = memoryInfo.availMem / 1024; // 舊核心沒有 MemAvailable
+        if (totalKb < 0 && gotInfo) totalKb = memoryInfo.totalMem / 1024;
+        if (availKb < 0) return;
+
+        int avail = (int) (availKb / 1024);
+        int lvl = tracker.update(avail, now);
+        synchronized (this) {
+            availMb = avail;
+            totalMb = (int) (totalKb / 1024);
+            swapTotalMb = (int) (swapTotalKb / 1024);
+            swapUsedMb = (int) (Math.max(0, swapTotalKb - swapFreeKb) / 1024);
+            level = lvl;
+            if (gotInfo) {
+                lowMemory = memoryInfo.lowMemory;
+                thresholdMb = (int) (memoryInfo.threshold / (1024 * 1024));
+            }
+        }
+        history.record(System.currentTimeMillis(), avail, lvl);
+        if (lvl != lastLoggedLevel) {
+            Log.i(TAG, "記憶體狀態 " + MemLogic.levelName(lvl) + "：可用 " + avail + "M"
+                    + (gotInfo ? "，lowMemory=" + memoryInfo.lowMemory : ""));
+            lastLoggedLevel = lvl;
+        }
+        maybeQueryTop(now, lvl, streaming, off);
+        updateOverlay(now, lvl, avail, off);
+    }
+
+    /** 常駐開著 /proc/meminfo，每次 seek(0) 讀進固定緩衝區；失敗才關檔重開。回傳讀到的位元組數。 */
+    private int readMeminfo() {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (meminfo == null) meminfo = new RandomAccessFile("/proc/meminfo", "r");
+                meminfo.seek(0);
+                int n = 0;
+                while (n < buf.length) {
+                    int r = meminfo.read(buf, n, buf.length - n);
+                    if (r <= 0) break;
+                    n += r;
+                }
+                return n;
+            } catch (IOException e) {
+                closeMeminfo();
+                if (attempt == 1) Log.w(TAG, "讀取 /proc/meminfo 失敗：" + e);
+            }
+        }
+        return 0;
+    }
+
+    private void closeMeminfo() {
+        RandomAccessFile f = meminfo;
+        meminfo = null;
+        if (f == null) return;
+        try {
+            f.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    // ---- 浮窗（監控執行緒決定，主執行緒執行）----
+
+    private boolean canDrawOverlays() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            return Settings.canDrawOverlays(context);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private final Runnable attachOverlay = this::attachOverlayOnMain;
+
+    private void attachOverlayOnMain() {
+        if (!running) return;
+        overlayAttached = overlay.attach();
+    }
+
+    private void updateOverlay(long now, int lvl, int avail, boolean off) {
+        if (!overlayAttached) {
+            // 沒有權限時不顯示、不閃退；授權後下一次取樣就掛上，不必重開 App（design.md D6）
+            if (now < overlayRetryAt || !canDrawOverlays()) return;
+            overlayRetryAt = now + MemLogic.OVERLAY_RETRY_MS;
+            main.post(attachOverlay);
+            shownLevel = -2; // 掛上後重新送一次內容
+        }
+        String topText = null;
+        if (lvl != MemLogic.GREEN) {
+            Top t = top;
+            if (t != null && t.line != null && now - t.atMs <= MemLogic.TOP_SHOW_MAX_AGE_MS) topText = t.line;
+        }
+        int a = lvl == MemLogic.GREEN ? -1 : avail; // 綠色時可用量變動不更新畫面
+        if (lvl != shownLevel || a != shownAvail || !Objects.equals(topText, shownTop)) {
+            shownLevel = lvl;
+            shownAvail = a;
+            shownTop = topText;
+            final String ft = topText;
+            main.post(() -> overlay.show(lvl, a, ft));
+        }
+        if (!off && now - lastShiftMs >= MemLogic.SHIFT_INTERVAL_MS) {
+            lastShiftMs = now;
+            main.post(overlay::shift);
+        }
+    }
+
+    /** 前幾名更新後立刻反映到浮窗（不等下一次取樣）。 */
+    private void refreshOverlay() {
+        if (!running) return;
+        int lvl, avail;
+        synchronized (this) {
+            lvl = level;
+            avail = availMb;
+        }
+        if (lvl >= 0) updateOverlay(SystemClock.elapsedRealtime(), lvl, avail, screenOff || dreaming);
+    }
+
+    // ---- 前幾名（design.md D7）----
+
+    private boolean hasDumpPermission() {
+        try {
+            return context.checkPermission(PERMISSION_DUMP, Process.myPid(), Process.myUid())
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void maybeQueryTop(long now, int lvl, boolean streaming, boolean off) {
+        // 綠、串流中（影像解碼優先）、螢幕關閉時不執行
+        if (lvl == MemLogic.GREEN || streaming || off) return;
+        if (now - lastTopStartMs < MemLogic.TOP_MIN_INTERVAL_MS || now < topRetryAtMs) return;
+        if (!hasDumpPermission()) return;
+        if (!topRunning.compareAndSet(false, true)) return;
+        lastTopStartMs = now;
+        try {
+            new Thread(this::queryTop, "avd-mem-top").start();
+        } catch (Throwable t) {
+            topRunning.set(false);
+            Log.w(TAG, "無法啟動 dumpsys 執行緒：" + t);
+        }
+    }
+
+    /** 執行 dumpsys 並解析；超過 TOP_TIMEOUT_MS 強制結束。只在 avd-mem-top 呼叫。 */
+    private MemLogic.TopResult runDumpsys(boolean oom) throws IOException {
+        String[] cmd = oom ? new String[]{"/system/bin/dumpsys", "activity", "oom"}
+                : new String[]{"/system/bin/dumpsys", "meminfo"};
+        java.lang.Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        Runnable killer = p::destroy;
+        Handler h = handler;
+        if (h != null) h.postDelayed(killer, MemLogic.TOP_TIMEOUT_MS);
+        try {
+            p.getOutputStream().close();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                return oom ? MemLogic.parseTopOom(r, MemLogic.TOP_COUNT) : MemLogic.parseTopPss(r, MemLogic.TOP_COUNT);
+            }
+        } finally {
+            if (h != null) h.removeCallbacks(killer);
+            p.destroy(); // 讀到段落結束就不再需要其餘輸出
+            try {
+                p.waitFor();
+            } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
+    private void queryTop() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            MemLogic.TopResult res = null;
+            String source = null;
+            if (!meminfoServiceMissing) {
+                res = runDumpsys(false);
+                source = "meminfo";
+                if (res.serviceMissing) {
+                    // 一般 App 多半找不到 meminfo 服務（SELinux）；之後直接用備援，不再嘗試
+                    meminfoServiceMissing = true;
+                    Log.i(TAG, "dumpsys meminfo 不能用（" + res.denialLine + "），改用 dumpsys activity oom 的 lastPss");
+                }
+            }
+            if (res == null || (!res.denied && res.entries.isEmpty())) {
+                res = runDumpsys(true);
+                source = "oom";
+            }
+            if (res.denied || res.entries.isEmpty()) {
+                // 沒有權限或看不懂：只顯示可用量，不顯示錯誤；10 分鐘後再試
+                topRetryAtMs = SystemClock.elapsedRealtime() + MemLogic.TOP_RETRY_AFTER_FAILURE_MS;
+                topStatus = res.denied ? "denied" : res.serviceMissing ? "serviceMissing" : "parseError";
+                top = null;
+                if (!topFailureLogged) {
+                    topFailureLogged = true;
+                    Log.w(TAG, "取不到記憶體前幾名（" + topStatus + "）"
+                            + (res.denialLine != null ? "：" + res.denialLine : ""));
+                }
+                return;
+            }
+            int n = res.entries.size();
+            String[] names = new String[n];
+            String[] shortNames = new String[n];
+            int[] mb = new int[n];
+            StringBuilder log = new StringBuilder("記憶體前幾名（").append(source).append("）：");
+            for (int i = 0; i < n; i++) {
+                MemLogic.TopEntry e = res.entries.get(i);
+                names[i] = e.name;
+                mb[i] = e.mb;
+                shortNames[i] = label(e.name);
+                log.append(i > 0 ? "、" : "").append(e.name).append(' ').append(e.mb).append('M');
+            }
+            top = new Top(names, mb, MemLogic.topLine(shortNames, mb, MemLogic.OVERLAY_TOP_COUNT),
+                    SystemClock.elapsedRealtime(), source);
+            topStatus = "ok";
+            topFailureLogged = false;
+            Log.i(TAG, log.toString());
+            Handler h = handler;
+            if (h != null) h.post(this::refreshOverlay);
+        } catch (Exception e) {
+            topRetryAtMs = SystemClock.elapsedRealtime() + MemLogic.TOP_RETRY_AFTER_FAILURE_MS;
+            topStatus = "error";
+            if (!topFailureLogged) {
+                topFailureLogged = true;
+                Log.w(TAG, "執行 dumpsys 失敗：" + e);
+            }
+        } finally {
+            topRunning.set(false);
+        }
+    }
+
+    /** 浮窗用的 App 名稱（API 28 沒有套件可見性限制）；結果快取。 */
+    private String label(String processName) {
+        String pkg = MemLogic.packageOf(processName);
+        String cached = labels.get(pkg);
+        if (cached != null) return cached;
+        String label = null;
+        try {
+            PackageManager pm = context.getPackageManager();
+            label = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)));
+        } catch (Exception ignored) {
+        }
+        String s = MemLogic.shortLabel(label, pkg);
+        if (labels.size() >= 64) labels.clear();
+        labels.put(pkg, s);
+        return s;
+    }
+
+    // ---- AVDMEM01 回應（交握執行緒呼叫）----
+
+    String json() {
+        MemLogic.Status s = new MemLogic.Status();
+        synchronized (this) {
+            s.availMb = availMb;
+            s.totalMb = totalMb;
+            s.swapTotalMb = swapTotalMb;
+            s.swapUsedMb = swapUsedMb;
+            s.level = level;
+            s.lowMemory = lowMemory;
+            s.thresholdMb = thresholdMb;
+            s.pollSec = (int) (pollMs / 1000);
+        }
+        Top t = top;
+        if (t != null) {
+            s.topNames = t.names;
+            s.topMb = t.mb;
+            s.topAgeSec = (SystemClock.elapsedRealtime() - t.atMs) / 1000;
+            s.topSource = t.source;
+        }
+        s.dump = hasDumpPermission();
+        s.topStatus = s.dump ? topStatus : "noPermission";
+        s.overlay = canDrawOverlays();
+        long wall = System.currentTimeMillis();
+        s.tsSec = wall / 1000;
+        return MemLogic.toJson(s, history, wall);
+    }
+}
