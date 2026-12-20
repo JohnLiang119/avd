@@ -81,7 +81,7 @@
         -->
         <service
             android:name=".ScreenMirrorService"
-            android:foregroundServiceType="mediaProjection"
+            android:foregroundServiceType="mediaProjection|microphone"
             android:exported="false" />
 
         <!--

@@ -66,6 +66,8 @@ final class HotspotCameraLink {
     private static final int PING_MS = 1000;
     private static final int MAX_QUEUED_FRAMES = 15; // 約 0.5 秒
     private static final long MAX_QUEUED_BYTES = 2L * 1024 * 1024;
+    /** 聲音封包上限（約 0.5 秒，screen-mirror-audio D3）。 */
+    private static final int MAX_QUEUED_AUDIO = 25;
 
     interface Listener {
         void onLinkConnected(String name, int width, int height);
@@ -111,12 +113,15 @@ final class HotspotCameraLink {
     private volatile String tvMaxDecode = "";
     /** 接收端的協定版本；2 起影格帶送出時間。 */
     private volatile int tvProto = 1;
+    /** 接收端能播聲音（proto 3 交握的 audio）。 */
+    private volatile boolean tvAudio;
     private Thread discoveryThread;
 
     /** 每次連線一個新的佇列，舊連線收尾時不會搶到新連線的訊息。 */
     private volatile LinkedBlockingDeque<Out> queue = new LinkedBlockingDeque<>();
     private long queuedBytes;
     private int queuedFrames;
+    private int queuedAudio;
     private boolean needKeyFrame;
     private final Object queueLock = new Object();
 
@@ -154,6 +159,11 @@ final class HotspotCameraLink {
 
     String tvMaxDecode() {
         return tvMaxDecode;
+    }
+
+    /** 已連上、且接收端能播聲音。 */
+    boolean tvSupportsAudio() {
+        return connected && tvAudio;
     }
 
     /** 已連上、且接收端回報能解 3840x2160。 */
@@ -340,11 +350,13 @@ final class HotspotCameraLink {
         tvHeight = p.hello.optInt("height");
         tvMaxDecode = p.hello.optString("maxDecode", "");
         tvProto = p.hello.optInt("proto", 1);
+        tvAudio = p.hello.optBoolean("audio", false);
         final LinkedBlockingDeque<Out> q = new LinkedBlockingDeque<>();
         synchronized (queueLock) {
             queue = q;
             queuedBytes = 0;
             queuedFrames = 0;
+            queuedAudio = 0;
             needKeyFrame = true; // 電視要從關鍵影格開始解
         }
         connected = true;
@@ -353,7 +365,7 @@ final class HotspotCameraLink {
         if (config != null) enqueue(new Out(CamStream.TYPE_CONFIG, config, false));
         requestKeyFrame();
         Log.i(TAG, "已連上電視接收端：" + tvName + " " + p.socket.getInetAddress()
-                + " proto=" + tvProto + " maxDecode=" + tvMaxDecode + " decoder=" + p.hello.optString("decoder"));
+                + " proto=" + tvProto + " audio=" + tvAudio + " maxDecode=" + tvMaxDecode + " decoder=" + p.hello.optString("decoder"));
         new Thread(() -> writerLoop(p.socket, q), "avd-hotspot-writer").start();
         new Thread(() -> watchLoop(p.socket), "avd-hotspot-watch").start();
         sendState();
@@ -404,6 +416,7 @@ final class HotspotCameraLink {
                     if (queue == q) {
                         queuedBytes -= o.payload.length;
                         if (o.type == CamStream.TYPE_FRAME) queuedFrames--;
+                        if (o.type == CamStream.TYPE_AUDIO) queuedAudio--;
                     }
                 }
                 if (o.type == CamStream.TYPE_FRAME) {
@@ -458,6 +471,9 @@ final class HotspotCameraLink {
                 }
                 if (o.keyFrame) needKeyFrame = false;
                 queuedFrames++;
+            } else if (o.type == CamStream.TYPE_AUDIO) {
+                if (queuedAudio >= MAX_QUEUED_AUDIO) return; // 網路跟不上：丟掉，不累積延遲
+                queuedAudio++;
             }
             queuedBytes += o.payload.length;
             queue.offerLast(o);
@@ -475,9 +491,27 @@ final class HotspotCameraLink {
                 queuedBytes -= o.payload.length;
                 queuedFrames--;
                 dropped++;
+            } else if (o.type == CamStream.TYPE_AUDIO) {
+                it.remove();
+                queuedBytes -= o.payload.length;
+                queuedAudio--;
             }
         }
         if (dropped > 0) Log.d(TAG, "網路壅塞，丟掉 " + dropped + " 格");
+    }
+
+    // ---- 聲音（screen-mirror-audio）----
+
+    /** 聲音格式；每次開始擷取送一次。接收端不支援聲音時不送。 */
+    void sendAudioConfig(int sampleRate, int channels, byte[] csd, int offset, int length) {
+        if (!tvAudio) return;
+        enqueue(new Out(CamStream.TYPE_AUDIO_CONFIG,
+                CamStream.encodeAudioConfig(sampleRate, channels, csd, offset, length), false));
+    }
+
+    void sendAudio(long ptsUs, byte[] data, int offset, int length) {
+        if (!tvAudio) return;
+        enqueue(new Out(CamStream.TYPE_AUDIO, CamStream.encodeAudio(ptsUs, data, offset, length), false));
     }
 
     private void requestKeyFrame() {
