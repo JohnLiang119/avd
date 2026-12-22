@@ -18,7 +18,8 @@ import android.view.WindowManager;
  * 只在主執行緒使用。
  *
  * 全程只有一個 View、只 addView 一次。右邊是表示記憶體狀態的半透明圓點（綠點 12 dp；黃／紅大 20%、同圓心），
- * 左邊同一排是網路速度「↓ 1.2 MB/s  ↑ 0.3 MB/s」。視窗大小建立時算好、之後不變，狀態或速度改變只重畫；
+ * 左邊同一排是時間與網路速度「3:45  ↓ 1.2 MB/s  ↑ 0.3 MB/s」（tv-overlay-clock）。
+ * 視窗大小建立時算好、之後不變，狀態、時間或速度改變只重畫；
  * 圓點在螢幕上的位置與只有圓點時相同。以軟體繪製（不初始化 RenderThread／EGL），不可聚焦、不攔截按鍵。
  */
 final class MemOverlay {
@@ -115,9 +116,9 @@ final class MemOverlay {
         view.setLevel(level);
     }
 
-    /** 網路速度的兩個數字（已格式化，例如 "1.2"、"12"、"0.0"）。 */
-    void showSpeed(String down, String up) {
-        view.setSpeed(down, up);
+    /** 時間（「3:45」）與網路速度的兩個數字（已格式化，例如 "1.2"、"12"、"0.0"）。 */
+    void showStatus(String clock, String down, String up) {
+        view.setStatus(clock, down, up);
     }
 
     /** 防燒屏：依固定順序換到下一個位置（±4 dp 內）。 */
@@ -133,12 +134,12 @@ final class MemOverlay {
     }
 
     /**
-     * 自訂 View＋Canvas：固定大小，由左到右為「↓ 」、下載數字欄、「 MB/s  ↑ 」、上傳數字欄、「 MB/s」、8 dp、圓點欄。
-     * 數字在固定寬度的欄位裡靠右，其他文字永遠不動；只在內容改變時重畫。
+     * 自訂 View＋Canvas：固定大小，由左到右為時間欄、「  ↓ 」、下載數字欄、「 MB/s  ↑ 」、上傳數字欄、「 MB/s」、
+     * 8 dp、圓點欄。時間與數字在固定寬度的欄位裡靠右，其他文字永遠不動；只在內容改變時重畫。
      */
     static final class OverlayView extends View {
 
-        private static final String DOWN_PREFIX = "\u2193 ";
+        private static final String DOWN_PREFIX = "  \u2193 ";
         private static final String MIDDLE = " MB/s  \u2191 ";
         private static final String UNIT = " MB/s";
         private static final int TEXT_SP = 15;
@@ -155,10 +156,13 @@ final class MemOverlay {
         final int width;
         final int height;
         private final float pad;
+        private final float clockWidth;
         private final float numWidth;
         private final float baseline;
 
         private int level = MemLogic.GREEN;
+        /** 還沒算出時間前不畫。 */
+        private String clock = "";
         private String down = "0.0";
         private String up = "0.0";
 
@@ -180,8 +184,12 @@ final class MemOverlay {
             pad = stroke;
             numWidth = Math.max(text.measureText("99.9"),
                     Math.max(text.measureText(String.valueOf(NetSpeed.MAX_WHOLE)), text.measureText(NetSpeed.UNAVAILABLE)));
-            // 文字總寬即「↓ 99.9 MB/s  ↑ 99.9 MB/s」
-            float textWidth = text.measureText(DOWN_PREFIX) + numWidth + text.measureText(MIDDLE) + numWidth
+            // 時間欄以四位數為準（字型的數字不等寬時取最寬的數字），時間靠右貼著網速
+            float digit = 0;
+            for (char ch = '0'; ch <= '9'; ch++) digit = Math.max(digit, text.measureText(String.valueOf(ch)));
+            clockWidth = 4 * digit + text.measureText(":");
+            // 文字總寬即「12:59  ↓ 99.9 MB/s  ↑ 99.9 MB/s」
+            float textWidth = clockWidth + text.measureText(DOWN_PREFIX) + numWidth + text.measureText(MIDDLE) + numWidth
                     + text.measureText(UNIT);
             Paint.FontMetrics fm = text.getFontMetrics();
             int textHeight = (int) Math.ceil(fm.descent - fm.ascent + 2 * stroke);
@@ -197,8 +205,9 @@ final class MemOverlay {
             invalidate();
         }
 
-        void setSpeed(String newDown, String newUp) {
-            if (newDown.equals(down) && newUp.equals(up)) return;
+        void setStatus(String newClock, String newDown, String newUp) {
+            if (newClock.equals(clock) && newDown.equals(down) && newUp.equals(up)) return;
+            clock = newClock;
             down = newDown;
             up = newUp;
             invalidate();
@@ -217,7 +226,8 @@ final class MemOverlay {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float x = pad;
+            float x = pad + clockWidth;
+            if (!clock.isEmpty()) drawRight(canvas, clock, x);
             x = drawLeft(canvas, DOWN_PREFIX, x);
             x += numWidth;
             drawRight(canvas, down, x);

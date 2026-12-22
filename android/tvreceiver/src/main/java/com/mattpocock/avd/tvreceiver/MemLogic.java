@@ -148,6 +148,17 @@ final class MemLogic {
         return Math.round(greenPx * OVERLAY_ALERT_SCALE);
     }
 
+    /**
+     * 浮窗的時間「h:mm」（tv-overlay-clock D1）：12 小時制，不含上午／下午與秒，小時不補零（0:05 →「12:05」）。
+     * wallMs 為 System.currentTimeMillis()，offsetMs 為時區偏移（TimeZone.getOffset，含日光節約）。
+     */
+    static String overlayClock(long wallMs, long offsetMs) {
+        int minuteOfDay = (int) Math.floorMod(Math.floorDiv(wallMs + offsetMs, 60_000L), 1440L);
+        int hour = minuteOfDay / 60 % 12;
+        int minute = minuteOfDay % 60;
+        return (hour == 0 ? 12 : hour) + (minute < 10 ? ":0" : ":") + minute;
+    }
+
     static int shiftDx(int index) {
         return SHIFTS[shiftSlot(index)][0];
     }

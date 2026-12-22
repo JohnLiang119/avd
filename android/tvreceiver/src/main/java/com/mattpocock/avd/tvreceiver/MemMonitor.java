@@ -23,6 +23,7 @@ import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -35,8 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）每次取樣後把明細推給畫面，綠色時也查；
  * 收到 AVDMEM01 且狀態黃／紅時查一次並等結果。浮窗不觸發查詢。不另開計時器，查詢在一次性執行緒 avd-mem-top。
  *
- * 浮窗的網路速度（tv-overlay-net-speed D2）也在同一條 avd-mem 執行緒每 1 秒取樣，只在浮窗已顯示、
- * 螢幕亮著、不在螢幕保護程式時進行（串流中照常）。
+ * 浮窗的網路速度（tv-overlay-net-speed D2）與時間（tv-overlay-clock D2）也在同一條 avd-mem 執行緒每 1 秒取樣，
+ * 只在浮窗已顯示、螢幕亮著、不在螢幕保護程式時進行（串流中照常）。
  */
 final class MemMonitor {
 
@@ -139,6 +140,7 @@ final class MemMonitor {
     private int netMode = NET_UNKNOWN;
     private String shownDown;
     private String shownUp;
+    private String shownClock;
     private final Runnable netTick = this::netTick;
 
     /** 主執行緒寫入。 */
@@ -469,6 +471,7 @@ final class MemMonitor {
             netSpeed.reset();
             shownDown = null; // 重新開始時一定送一次（先顯示 0.0）
             shownUp = null;
+            shownClock = null;
             Log.i(TAG, "網路速度取樣開始（每 " + NetSpeed.POLL_MS / 1000 + " 秒）");
             if (h != null) h.post(netTick);
         } else {
@@ -499,10 +502,14 @@ final class MemMonitor {
             d = NetSpeed.format(netSpeed.downMbps());
             u = NetSpeed.format(netSpeed.upMbps());
         }
-        if (!d.equals(shownDown) || !u.equals(shownUp)) {
+        // 時間（tv-overlay-clock）：沿用這個 1 秒取樣；每次讀預設時區，系統改時區後也正確
+        long wall = System.currentTimeMillis();
+        String c = MemLogic.overlayClock(wall, TimeZone.getDefault().getOffset(wall));
+        if (!d.equals(shownDown) || !u.equals(shownUp) || !c.equals(shownClock)) {
             shownDown = d;
             shownUp = u;
-            main.post(() -> overlay.showSpeed(d, u));
+            shownClock = c;
+            main.post(() -> overlay.showStatus(c, d, u));
         }
         Handler h = handler;
         if (h != null && netActive) h.postDelayed(netTick, NetSpeed.POLL_MS);
