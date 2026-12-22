@@ -67,3 +67,8 @@
   - .apk mmap／Native Heap：查 App 名稱時載入各 App 的資源表；名稱有快取，每個 App 只載入一次，GC 後釋放。
   - Dalvik Heap：解析 dumpsys 輸出的暫存物件；前景時 ART 不立即歸還，進背景後會整理。
 - 本版的調整：縮字不再畫出中間字級（減少不同大小的文字快取）。其餘若實機分類顯示是區塊造成，再針對處理。
+- **實機結果（2026-12-22）**：可見 32,036 KB、離開後 22,397 KB（+9.6 MB）；.apk mmap +8,465 KB、
+  Native Heap +1,716 KB、Dalvik −288 KB、Graphics 0／0。
+  - 這台電視的 memtrack 不把 GPU 緩衝算進 App，「視窗畫面緩衝」的推測與此次量測無關。
+  - 主因是上面第二項：綠色時只有畫面可見才查前幾名，查 12 個 App 名稱載入的資源表留到離開畫面才被 GC 釋放。
+    處理見 tv-memory-label-release。

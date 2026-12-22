@@ -384,6 +384,11 @@ public class MemLogicTest {
         assertEquals("com.hgtv.star", MemLogic.panelLabel("  ", "com.hgtv.star"));
         assertEquals("一二三四五六七八九十甲乙丙丁戊己", MemLogic.panelLabel("一二三四五六七八九十甲乙丙丁戊己", "x.y"));
         assertEquals("A B", MemLogic.panelLabel("A\n B", "x.y"));
+        // 系統名稱太籠統的 App 用對照表（tv-memory-label-release D2）；浮窗的 shortLabel 不受影響
+        assertEquals("Google 助理", MemLogic.panelLabel("Google", "com.google.android.katniss"));
+        assertEquals("Google 助理", MemLogic.panelLabel(null, "com.google.android.katniss"));
+        assertEquals("Google", MemLogic.shortLabel("Google", "com.google.android.katniss"));
+        assertEquals("Google", MemLogic.panelLabel("Google", "com.google.android.googlequicksearchbox"));
         assertEquals("充足", MemLogic.levelText(MemLogic.GREEN));
         assertEquals("偏低", MemLogic.levelText(MemLogic.YELLOW));
         assertEquals("不足", MemLogic.levelText(MemLogic.RED));

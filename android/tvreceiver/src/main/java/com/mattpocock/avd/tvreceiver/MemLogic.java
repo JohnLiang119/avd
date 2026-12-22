@@ -439,10 +439,21 @@ final class MemLogic {
     }
 
     /**
-     * 等待畫面用的名稱：App 名稱，查不到才用完整套件名。不在這裡截字：
+     * 系統名稱太籠統、使用者看不出是什麼的 App（只用於等待畫面明細；浮窗與 AVDMEM01 不變；tv-memory-label-release D2）。
+     * com.google.android.katniss 是 Android TV 的 Google App（遙控器語音搜尋與 Google 助理），系統名稱只有「Google」。
+     */
+    private static final String[][] PANEL_LABELS = {
+            {"com.google.android.katniss", "Google 助理"},
+    };
+
+    /**
+     * 等待畫面用的名稱：對照表優先，其次 App 名稱，查不到才用完整套件名。不在這裡截字：
      * 由 TextView 依實際繪製寬度在超出欄寬時才以「…」截斷（tv-memory-panel-detail D1）。
      */
     static String panelLabel(String label, String pkg) {
+        for (String[] e : PANEL_LABELS) {
+            if (e[0].equals(pkg)) return e[1];
+        }
         String s = cleanLabel(label);
         return s.isEmpty() ? pkg : s;
     }
