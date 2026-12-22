@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.net.TrafficStats;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -33,6 +34,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 前幾名（dumpsys）只在有人要看時查（tv-memory-overlay-dot D2）：
  * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）每次取樣後把明細推給畫面，綠色時也查；
  * 收到 AVDMEM01 且狀態黃／紅時查一次並等結果。浮窗不觸發查詢。不另開計時器，查詢在一次性執行緒 avd-mem-top。
+ *
+ * 浮窗的網路速度（tv-overlay-net-speed D2）也在同一條 avd-mem 執行緒每 1 秒取樣，只在浮窗已顯示、
+ * 螢幕亮著、不在螢幕保護程式時進行（串流中照常）。
  */
 final class MemMonitor {
 
@@ -120,6 +124,22 @@ final class MemMonitor {
     private long overlayRetryAt;
     private int shownLevel = -2;
     private long lastShiftMs;
+
+    // ---- 網路速度（只在監控執行緒使用；tv-overlay-net-speed D2）----
+    private static final int NET_UNKNOWN = -1;
+    private static final int NET_NONE = 0;
+    private static final int NET_TRAFFIC_STATS = 1;
+    private static final int NET_PROC = 2;
+    private final NetSpeed netSpeed = new NetSpeed();
+    private final long[] netBytes = new long[2];
+    /** /proc/net/dev 備援才配置與開檔。 */
+    private byte[] netBuf;
+    private RandomAccessFile netDev;
+    private boolean netActive;
+    private int netMode = NET_UNKNOWN;
+    private String shownDown;
+    private String shownUp;
+    private final Runnable netTick = this::netTick;
 
     /** 主執行緒寫入。 */
     private volatile boolean overlayAttached;
@@ -216,6 +236,7 @@ final class MemMonitor {
         if (h != null) {
             h.removeCallbacksAndMessages(null);
             h.post(this::closeMeminfo);
+            h.post(this::closeNetDev);
         }
         if (thread != null) thread.quitSafely();
         overlay.detach();
@@ -287,6 +308,7 @@ final class MemMonitor {
             dreaming = false;
             pollNow();
         }
+        updateNetSampling();
     }
 
     private void pollNow() {
@@ -314,6 +336,7 @@ final class MemMonitor {
         synchronized (this) {
             pollMs = interval;
         }
+        updateNetSampling();
         Handler h = handler;
         if (h != null && running) h.postDelayed(tick, interval);
     }
@@ -411,6 +434,8 @@ final class MemMonitor {
     private void attachOverlayOnMain() {
         if (!running) return;
         overlayAttached = overlay.attach();
+        Handler h = handler;
+        if (overlayAttached && h != null) h.post(this::updateNetSampling); // 掛上後就開始網路速度取樣
     }
 
     /** 浮窗只顯示顏色（tv-memory-overlay-dot D1）：只有狀態改變才通知主執行緒，可用量與前幾名都不影響浮窗。 */
@@ -429,6 +454,115 @@ final class MemMonitor {
         if (!off && now - lastShiftMs >= MemLogic.SHIFT_INTERVAL_MS) {
             lastShiftMs = now;
             main.post(overlay::shift);
+        }
+    }
+
+    // ---- 網路速度（監控執行緒；tv-overlay-net-speed D2）----
+
+    /** 浮窗已顯示、螢幕亮著、不在螢幕保護程式（它蓋在浮窗上）時每 1 秒取樣；串流中照常。 */
+    private void updateNetSampling() {
+        boolean want = running && overlayAttached && !screenOff && !dreaming;
+        if (want == netActive) return;
+        netActive = want;
+        Handler h = handler;
+        if (want) {
+            netSpeed.reset();
+            shownDown = null; // 重新開始時一定送一次（先顯示 0.0）
+            shownUp = null;
+            Log.i(TAG, "網路速度取樣開始（每 " + NetSpeed.POLL_MS / 1000 + " 秒）");
+            if (h != null) h.post(netTick);
+        } else {
+            if (h != null) h.removeCallbacks(netTick);
+            closeNetDev();
+            netSpeed.reset();
+            Log.i(TAG, "網路速度取樣停止（" + (!running ? "監控結束" : !overlayAttached ? "浮窗未顯示"
+                    : screenOff ? "螢幕關閉" : "螢幕保護程式") + "）");
+        }
+    }
+
+    private void netTick() {
+        if (!netActive) return;
+        int mode = readNetBytes(netBytes);
+        long now = SystemClock.elapsedRealtime();
+        if (mode != netMode) {
+            logNetMode(netMode, mode);
+            netMode = mode;
+            netSpeed.reset(); // 換來源時重設基準，兩種計數的差值不會變成暴衝
+        }
+        String d;
+        String u;
+        if (mode == NET_NONE) {
+            d = NetSpeed.UNAVAILABLE;
+            u = NetSpeed.UNAVAILABLE;
+        } else {
+            netSpeed.update(netBytes[0], netBytes[1], now);
+            d = NetSpeed.format(netSpeed.downMbps());
+            u = NetSpeed.format(netSpeed.upMbps());
+        }
+        if (!d.equals(shownDown) || !u.equals(shownUp)) {
+            shownDown = d;
+            shownUp = u;
+            main.post(() -> overlay.showSpeed(d, u));
+        }
+        Handler h = handler;
+        if (h != null && netActive) h.postDelayed(netTick, NetSpeed.POLL_MS);
+    }
+
+    /** 先用 TrafficStats；回傳 UNSUPPORTED（-1）或失敗時改讀 /proc/net/dev（排除 lo）。回傳來源。 */
+    private int readNetBytes(long[] out) {
+        long rx = TrafficStats.UNSUPPORTED;
+        long tx = TrafficStats.UNSUPPORTED;
+        try {
+            rx = TrafficStats.getTotalRxBytes();
+            tx = TrafficStats.getTotalTxBytes();
+        } catch (RuntimeException ignored) {
+        }
+        if (rx >= 0 && tx >= 0) {
+            out[0] = rx;
+            out[1] = tx;
+            if (netDev != null) closeNetDev(); // 改回 TrafficStats 後不再開著檔案
+            return NET_TRAFFIC_STATS;
+        }
+        return readProcNetDev(out) ? NET_PROC : NET_NONE;
+    }
+
+    private boolean readProcNetDev(long[] out) {
+        if (netBuf == null) netBuf = new byte[8192];
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (netDev == null) netDev = new RandomAccessFile("/proc/net/dev", "r");
+                netDev.seek(0);
+                int n = 0;
+                while (n < netBuf.length) {
+                    int r = netDev.read(netBuf, n, netBuf.length - n);
+                    if (r <= 0) break;
+                    n += r;
+                }
+                return NetSpeed.parseNetDev(netBuf, n, out);
+            } catch (IOException e) {
+                closeNetDev();
+            }
+        }
+        return false;
+    }
+
+    private void closeNetDev() {
+        RandomAccessFile f = netDev;
+        netDev = null;
+        if (f == null) return;
+        try {
+            f.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void logNetMode(int from, int to) {
+        if (to == NET_TRAFFIC_STATS) {
+            Log.i(TAG, from == NET_UNKNOWN ? "網路速度以 TrafficStats 取樣" : "網路速度改回 TrafficStats 取樣");
+        } else if (to == NET_PROC) {
+            Log.i(TAG, "網路速度改讀 /proc/net/dev（TrafficStats 不支援，排除 lo）");
+        } else {
+            Log.w(TAG, "網路速度讀不到（TrafficStats 不支援、/proc/net/dev 也讀不到），顯示 --");
         }
     }
 

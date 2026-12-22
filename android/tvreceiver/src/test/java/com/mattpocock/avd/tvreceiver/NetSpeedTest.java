@@ -1,0 +1,131 @@
+package com.mattpocock.avd.tvreceiver;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+
+import org.junit.Test;
+
+public class NetSpeedTest {
+
+    private static final long MB = 1024L * 1024L;
+    private static final double EPS = 1e-9;
+
+    @Test
+    public void formatRules() {
+        assertEquals("0.0", NetSpeed.format(0));
+        assertEquals("0.0", NetSpeed.format(0.09));
+        assertEquals("0.0", NetSpeed.format(0.0999));
+        assertEquals("0.0", NetSpeed.format(Double.NaN));
+        assertEquals("0.0", NetSpeed.format(-3));
+        assertEquals("0.1", NetSpeed.format(0.1));
+        assertEquals("0.3", NetSpeed.format(0.26));
+        assertEquals("1.2", NetSpeed.format(1.2));
+        assertEquals("9.9", NetSpeed.format(9.94));
+        assertEquals("10", NetSpeed.format(9.96)); // 四捨五入後到 10 就顯示整數
+        assertEquals("12", NetSpeed.format(12.4));
+        assertEquals("13", NetSpeed.format(12.5));
+        assertEquals("99", NetSpeed.format(99.4));
+        assertEquals("999", NetSpeed.format(5000)); // 不超出固定寬度
+    }
+
+    @Test
+    public void firstSampleIsBaselineOnly() {
+        NetSpeed s = new NetSpeed();
+        s.update(10 * MB, 5 * MB, 1_000);
+        assertEquals(0, s.downMbps(), EPS);
+        assertEquals(0, s.upMbps(), EPS);
+    }
+
+    @Test
+    public void usesActualElapsedTime() {
+        NetSpeed s = new NetSpeed();
+        s.update(0, 0, 1_000);
+        // 1.25 秒收了 2.5 MB、送了 0.5 MB → 2.0 與 0.4 MB/s
+        s.update(5 * MB / 2, MB / 2, 2_250);
+        assertEquals(2.0, s.downMbps(), EPS);
+        assertEquals(0.4, s.upMbps(), EPS);
+    }
+
+    @Test
+    public void smoothsOverLastTwoSamples() {
+        NetSpeed s = new NetSpeed();
+        s.update(0, 0, 0);
+        s.update(4 * MB, 0, 1_000);    // 4 MB/s（沒有上一次，直接用）
+        assertEquals(4.0, s.downMbps(), EPS);
+        s.update(6 * MB, 0, 2_000);    // 2 MB/s → (4 + 2) / 2
+        assertEquals(3.0, s.downMbps(), EPS);
+        s.update(6 * MB, 0, 3_000);    // 0 → (2 + 0) / 2
+        assertEquals(1.0, s.downMbps(), EPS);
+        s.update(6 * MB, 0, 4_000);
+        assertEquals(0.0, s.downMbps(), EPS);
+    }
+
+    @Test
+    public void counterDecreaseShowsZeroWithoutSpike() {
+        NetSpeed s = new NetSpeed();
+        s.update(100 * MB, 50 * MB, 0);
+        s.update(108 * MB, 51 * MB, 1_000);   // 8 MB/s、1 MB/s
+        assertEquals(8.0, s.downMbps(), EPS);
+        s.update(2 * MB, 52 * MB, 2_000);     // 接收計數器歸零：下載當次 0，上傳照常
+        assertEquals(0.0, s.downMbps(), EPS);
+        assertEquals(1.0, s.upMbps(), EPS);
+        s.update(5 * MB, 53 * MB, 3_000);     // 從新值重新算，不與歸零前平均
+        assertEquals(3.0, s.downMbps(), EPS);
+        assertTrue(s.downMbps() >= 0 && s.upMbps() >= 0);
+    }
+
+    @Test
+    public void ignoresNonPositiveElapsedAndResets() {
+        NetSpeed s = new NetSpeed();
+        s.update(0, 0, 1_000);
+        s.update(MB, MB, 1_000); // 經過 0 毫秒：略過，基準不變
+        assertEquals(0, s.downMbps(), EPS);
+        s.update(MB, MB, 2_000);
+        assertEquals(1.0, s.downMbps(), EPS);
+        s.reset();
+        assertEquals(0, s.downMbps(), EPS);
+        s.update(500 * MB, 500 * MB, 3_000); // 重設後只記基準，不會用舊基準算出暴衝
+        assertEquals(0, s.downMbps(), EPS);
+        assertEquals(0, s.upMbps(), EPS);
+    }
+
+    private static final String NET_DEV =
+            "Inter-|   Receive                                                |  Transmit\n"
+            + " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+            + "    lo: 9999999   100    0    0    0     0          0         0  9999999   100    0    0    0     0       0          0\n"
+            + "  eth0: 1000      10    0    0    0     0          0         0     200       2    0    0    0     0       0          0\n"
+            + " wlan0:12345678  9000    0    0    0     0          0         0  654321    3000    0    0    0     0       0          0\n"
+            + "dummy0:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0\n";
+
+    @Test
+    public void parsesNetDevExcludingLoopback() {
+        byte[] b = NET_DEV.getBytes(StandardCharsets.US_ASCII);
+        long[] out = new long[2];
+        assertTrue(NetSpeed.parseNetDev(b, b.length, out));
+        assertArrayEquals(new long[]{1000 + 12345678, 200 + 654321}, out);
+    }
+
+    @Test
+    public void netDevWithoutInterfacesFails() {
+        String onlyHeaderAndLo = NET_DEV.substring(0, NET_DEV.indexOf("  eth0"));
+        byte[] b = onlyHeaderAndLo.getBytes(StandardCharsets.US_ASCII);
+        long[] out = {7, 7};
+        assertFalse(NetSpeed.parseNetDev(b, b.length, out));
+        assertArrayEquals(new long[]{7, 7}, out); // 失敗時不改輸出
+        assertFalse(NetSpeed.parseNetDev(new byte[0], 0, out));
+    }
+
+    @Test
+    public void netDevTruncatedLineIsSkipped() {
+        // 緩衝區剛好在一行中間結束：欄位不足 9 個的行不算，不會把半截數字算進去
+        String s = "  eth0: 1000 10 0 0 0 0 0 0 200 2 0 0 0 0 0 0\n wlan0: 5000 1 0";
+        byte[] b = s.getBytes(StandardCharsets.US_ASCII);
+        long[] out = new long[2];
+        assertTrue(NetSpeed.parseNetDev(b, b.length, out));
+        assertArrayEquals(new long[]{1000, 200}, out);
+    }
+}
