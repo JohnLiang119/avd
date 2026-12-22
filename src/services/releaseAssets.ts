@@ -16,8 +16,9 @@ export interface ApkAsset {
  * 從 release 的 assets 陣列中挑出 AVD 本身的 APK（名稱以 `.apk` 結尾，不分大小寫）；
  * 沒有可用的 `browser_download_url` 時視為沒有。
  *
- * Release 另附電視用的接收端 `TVReceiver_<版號>.apk`（live-camera-hotspot D7），手機絕不能選到它：
- * 優先 `AVD` 開頭的，其次第一個名稱不含 `receiver` 的；只剩接收端時回傳 null。
+ * Release 另附電視用的接收端 `TVReceiver_<版號>.apk`（live-camera-hotspot D7）與遙控器按鍵對應
+ * `PrimeKey_<版號>.apk`（tv-prime-key D6），手機絕不能選到它們：
+ * 優先 `AVD` 開頭的，其次第一個名稱不含 `receiver`／`primekey` 的；只剩電視用的 APK 時回傳 null。
  */
 export function pickApkAsset(assets: unknown): ApkAsset | null {
   if (!Array.isArray(assets)) return null;
@@ -26,7 +27,7 @@ export function pickApkAsset(assets: unknown): ApkAsset | null {
     const name = String((a as { name?: unknown })?.name ?? '');
     const url = String((a as { browser_download_url?: unknown })?.browser_download_url ?? '');
     const lower = name.toLowerCase();
-    if (lower.endsWith('.apk') && !lower.includes('receiver') && url.startsWith('http')) {
+    if (lower.endsWith('.apk') && !lower.includes('receiver') && !lower.includes('primekey') && url.startsWith('http')) {
       apks.push({ url, name });
     }
   }

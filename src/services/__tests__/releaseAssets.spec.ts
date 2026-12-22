@@ -36,6 +36,18 @@ describe('Release 附件挑選', () => {
     expect(pickApkAsset([withReceiver[0]])).toBeNull();
   });
 
+  it('有 Prime 鍵對應 APK 時仍挑 AVD 本身；只剩電視用的 APK 時回傳 null', () => {
+    const withTvApks = [
+      { name: 'PrimeKey_1.0.178.apk', browser_download_url: 'https://x/PrimeKey_1.0.178.apk' },
+      { name: 'TVReceiver_1.0.178.apk', browser_download_url: 'https://x/TVReceiver_1.0.178.apk' },
+      { name: 'AVD_1.0.178_arm64-v8a.apk', browser_download_url: 'https://x/AVD_1.0.178_arm64-v8a.apk' },
+    ];
+    expect(pickApkAsset(withTvApks)?.name).toBe('AVD_1.0.178_arm64-v8a.apk');
+    expect(pickApkAsset([...withTvApks].reverse())?.name).toBe('AVD_1.0.178_arm64-v8a.apk');
+    expect(pickApkAsset([withTvApks[0]])).toBeNull();
+    expect(pickApkAsset([withTvApks[0], withTvApks[1]])).toBeNull();
+  });
+
   it('自 tag 取版本號', () => {
     expect(versionFromTag('v1.0.107')).toBe('1.0.107');
     expect(versionFromTag('1.0.107')).toBe('1.0.107');

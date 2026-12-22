@@ -1,0 +1,52 @@
+apply plugin: 'com.android.application'
+
+// 「Prime 鍵對應」（OpenSpec tv-prime-key D1）：小米電視遙控器的 Prime Video 鍵（keyCode 191）
+// 單按開 SmartTube、雙按開 HGTV。純 Java，沒有原生函式庫、Kotlin、AndroidX 或其他第三方依賴。
+// 版號與簽章與手機版 AVD 相同（版號由 app/build.gradle 讀取，進版腳本只需改一處）。
+def appGradle = file('../app/build.gradle').text
+def avdVersionCode = (appGradle =~ /versionCode (\d+)/)[0][1] as int
+def avdVersionName = (appGradle =~ /versionName "([^"]+)"/)[0][1]
+
+android {
+    namespace = "com.mattpocock.primekey"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.mattpocock.primekey"
+        minSdkVersion 21
+        // 使用者指定 targetSdk 28（電視為 Android 9）；只在電視側載，不上架
+        targetSdkVersion 28
+        versionCode avdVersionCode
+        versionName avdVersionName
+    }
+    signingConfigs {
+        release {
+            storeFile file('../app/release.keystore')
+            storePassword 'avd123456'
+            keyAlias 'avd'
+            keyPassword 'avd123456'
+            v1SigningEnabled true
+            v2SigningEnabled true
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.release
+        }
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        // 電視側載用，不上架：沒有觸控、targetSdk 依使用者指定為 28
+        disable 'MissingLeanbackSupport', 'ExpiredTargetSdkVersion', 'OldTargetApi'
+    }
+}
+
+dependencies {
+    testImplementation "junit:junit:$junitVersion"
+}
