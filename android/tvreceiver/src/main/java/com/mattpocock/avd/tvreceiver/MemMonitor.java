@@ -22,17 +22,17 @@ import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 電視記憶體監控（OpenSpec tv-memory-monitor），在 {@link ReceiverService} 的程序內執行，不新增服務或程序。
  *
  * 一條低優先權執行緒「avd-mem」每 5 秒（串流中 10 秒、螢幕關閉或螢幕保護 30 秒）讀 /proc/meminfo，
- * 依遲滯規則分級、寫入每分鐘一筆的環狀紀錄，並更新右上角浮窗。第一版只監控，不關閉任何 App。
+ * 依遲滯規則分級、寫入每分鐘一筆的環狀紀錄，並更新右上角浮窗（只顯示顏色）。第一版只監控，不關閉任何 App。
  *
- * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）：每次取樣後把明細推給畫面，綠色時也查前幾名。
- * 不另開計時器或執行緒，沿用同一個取樣節奏與 avd-mem-top。
+ * 前幾名（dumpsys）只在有人要看時查（tv-memory-overlay-dot D2）：
+ * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）每次取樣後把明細推給畫面，綠色時也查；
+ * 收到 AVDMEM01 且狀態黃／紅時查一次並等結果。浮窗不觸發查詢。不另開計時器，查詢在一次性執行緒 avd-mem-top。
  */
 final class MemMonitor {
 
@@ -83,17 +83,14 @@ final class MemMonitor {
         /** 等待畫面用的名稱（tv-memory-panel）。 */
         final String[] panelLabels;
         final int[] mb;
-        /** 浮窗第二行；沒有時為 null。 */
-        final String line;
         final long atMs;
         /** "meminfo" 或 "oom"。 */
         final String source;
 
-        Top(String[] names, String[] panelLabels, int[] mb, String line, long atMs, String source) {
+        Top(String[] names, String[] panelLabels, int[] mb, long atMs, String source) {
             this.names = names;
             this.panelLabels = panelLabels;
             this.mb = mb;
-            this.line = line;
             this.atMs = atMs;
             this.source = source;
         }
@@ -122,10 +119,7 @@ final class MemMonitor {
     private int lastLoggedLevel = -1;
     private long overlayRetryAt;
     private int shownLevel = -2;
-    private int shownAvail = -2;
-    private String shownTop;
     private long lastShiftMs;
-    private long lastTopStartMs = -MemLogic.TOP_MIN_INTERVAL_MS;
 
     /** 主執行緒寫入。 */
     private volatile boolean overlayAttached;
@@ -142,6 +136,10 @@ final class MemMonitor {
 
     // ---- 前幾名（一次性執行緒 avd-mem-top，同時只有一個）----
     private final AtomicBoolean topRunning = new AtomicBoolean();
+    /** 查詢結束時 notifyAll，叫醒等結果的 AVDMEM01 交握執行緒。 */
+    private final Object topDone = new Object();
+    /** 監控執行緒與交握執行緒都會讀寫；同時開始由 topRunning 的 CAS 把關。 */
+    private volatile long lastTopStartMs = -MemLogic.TOP_MIN_INTERVAL_MS;
     private volatile Top top;
     private volatile long topRetryAtMs;
     private volatile String topStatus = "notRun";
@@ -361,8 +359,8 @@ final class MemMonitor {
                     + (gotInfo ? "，lowMemory=" + memoryInfo.lowMemory : ""));
             lastLoggedLevel = lvl;
         }
-        maybeQueryTop(now, lvl, streaming, off);
-        updateOverlay(now, lvl, avail, off);
+        maybeQueryTop(now, streaming, off);
+        updateOverlay(now, lvl, off);
         pushPanel();
     }
 
@@ -415,7 +413,8 @@ final class MemMonitor {
         overlayAttached = overlay.attach();
     }
 
-    private void updateOverlay(long now, int lvl, int avail, boolean off) {
+    /** 浮窗只顯示顏色（tv-memory-overlay-dot D1）：只有狀態改變才通知主執行緒，可用量與前幾名都不影響浮窗。 */
+    private void updateOverlay(long now, int lvl, boolean off) {
         if (!overlayAttached) {
             // 沒有權限時不顯示、不閃退；授權後下一次取樣就掛上，不必重開 App（design.md D6）
             if (now < overlayRetryAt || !canDrawOverlays()) return;
@@ -423,18 +422,9 @@ final class MemMonitor {
             main.post(attachOverlay);
             shownLevel = -2; // 掛上後重新送一次內容
         }
-        String topText = null;
-        if (lvl != MemLogic.GREEN) {
-            Top t = top;
-            if (t != null && t.line != null && now - t.atMs <= MemLogic.TOP_SHOW_MAX_AGE_MS) topText = t.line;
-        }
-        int a = lvl == MemLogic.GREEN ? -1 : avail; // 綠色時可用量變動不更新畫面
-        if (lvl != shownLevel || a != shownAvail || !Objects.equals(topText, shownTop)) {
+        if (lvl != shownLevel) {
             shownLevel = lvl;
-            shownAvail = a;
-            shownTop = topText;
-            final String ft = topText;
-            main.post(() -> overlay.show(lvl, a, ft));
+            main.post(() -> overlay.show(lvl));
         }
         if (!off && now - lastShiftMs >= MemLogic.SHIFT_INTERVAL_MS) {
             lastShiftMs = now;
@@ -442,18 +432,7 @@ final class MemMonitor {
         }
     }
 
-    /** 前幾名更新後立刻反映到浮窗（不等下一次取樣）。 */
-    private void refreshOverlay() {
-        if (!running) return;
-        int lvl, avail;
-        synchronized (this) {
-            lvl = level;
-            avail = availMb;
-        }
-        if (lvl >= 0) updateOverlay(SystemClock.elapsedRealtime(), lvl, avail, screenOff || dreaming);
-    }
-
-    // ---- 前幾名（design.md D7）----
+    // ---- 前幾名（design.md D7；只在有人要看時查，tv-memory-overlay-dot D2）----
 
     private boolean hasDumpPermission() {
         try {
@@ -464,18 +443,63 @@ final class MemMonitor {
         }
     }
 
-    private void maybeQueryTop(long now, int lvl, boolean streaming, boolean off) {
-        // 綠（等待畫面可見時例外）、串流中（影像解碼優先）、螢幕關閉時不執行
-        if ((lvl == MemLogic.GREEN && panelListener == null) || streaming || off) return;
-        if (now - lastTopStartMs < MemLogic.TOP_MIN_INTERVAL_MS || now < topRetryAtMs) return;
-        if (!hasDumpPermission()) return;
-        if (!topRunning.compareAndSet(false, true)) return;
+    /** 取樣時（監控執行緒）：只在等待畫面可見時查。浮窗只顯示顏色，不再因黃／紅而查。 */
+    private void maybeQueryTop(long now, boolean streaming, boolean off) {
+        if (panelListener == null) return;
+        startTopQuery(now, streaming, off, "等待畫面");
+    }
+
+    /**
+     * 開始一次查詢（任何執行緒）：串流中（影像解碼優先）、螢幕關閉、30 秒內查過、失敗後 10 分鐘內、
+     * 未授權 DUMP、已有查詢在進行時不執行。回傳是否開始。
+     */
+    private boolean startTopQuery(long now, boolean streaming, boolean off, String trigger) {
+        if (!running || streaming || off) return false;
+        if (now - lastTopStartMs < MemLogic.TOP_MIN_INTERVAL_MS || now < topRetryAtMs) return false;
+        if (!hasDumpPermission()) return false;
+        if (!topRunning.compareAndSet(false, true)) return false;
         lastTopStartMs = now;
         try {
-            new Thread(this::queryTop, "avd-mem-top").start();
+            new Thread(() -> queryTop(trigger), "avd-mem-top").start();
+            return true;
         } catch (Throwable t) {
-            topRunning.set(false);
+            finishTop();
             Log.w(TAG, "無法啟動 dumpsys 執行緒：" + t);
+            return false;
+        }
+    }
+
+    private void finishTop() {
+        topRunning.set(false);
+        synchronized (topDone) {
+            topDone.notifyAll();
+        }
+    }
+
+    /**
+     * AVDMEM01（交握執行緒，每個連線各一條）：狀態黃／紅時查一次（條件同 {@link #startTopQuery}）；
+     * 有查詢在進行時最多等 TOP_JSON_WAIT_MS，讓這次回應帶新結果，逾時就回快取。綠燈不因 AVDMEM01 而查。
+     */
+    private void refreshTopForJson() {
+        int lvl;
+        synchronized (this) {
+            lvl = level;
+        }
+        if (lvl == MemLogic.YELLOW || lvl == MemLogic.RED) {
+            startTopQuery(SystemClock.elapsedRealtime(), ReceiverService.current() != null, screenOff || dreaming,
+                    "AVDMEM01");
+        }
+        long deadline = SystemClock.elapsedRealtime() + MemLogic.TOP_JSON_WAIT_MS;
+        synchronized (topDone) {
+            long left;
+            while (topRunning.get() && (left = deadline - SystemClock.elapsedRealtime()) > 0) {
+                try {
+                    topDone.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
         }
     }
 
@@ -504,7 +528,8 @@ final class MemMonitor {
         }
     }
 
-    private void queryTop() {
+    /** trigger：「等待畫面」或「AVDMEM01」，記在 log 供實機對照。 */
+    private void queryTop(String trigger) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             MemLogic.TopResult res = null;
@@ -540,28 +565,22 @@ final class MemMonitor {
                     MemLogic.mergeByPackage(res.entries, this::resolvePackage, MemLogic.TOP_COUNT);
             int n = merged.size();
             String[] names = new String[n];
-            String[] shortNames = new String[n];
             String[] panelLabels = new String[n];
             int[] mb = new int[n];
-            StringBuilder log = new StringBuilder("記憶體前幾名（").append(source).append("，")
-                    .append(res.entries.size()).append(" 個程序合併為 ").append(n).append(" 個 App）：");
+            StringBuilder log = new StringBuilder("記憶體前幾名（").append(source).append("，觸發：").append(trigger)
+                    .append("，").append(res.entries.size()).append(" 個程序合併為 ").append(n).append(" 個 App）：");
             for (int i = 0; i < n; i++) {
                 MemLogic.TopEntry e = merged.get(i);
                 names[i] = e.name;
                 mb[i] = e.mb;
                 String pkg = e.name; // 合併後已是套件名
-                String appLabel = label(pkg);
-                shortNames[i] = MemLogic.shortLabel(appLabel, pkg);
-                panelLabels[i] = MemLogic.panelLabel(appLabel, pkg);
+                panelLabels[i] = MemLogic.panelLabel(label(pkg), pkg);
                 log.append(i > 0 ? "、" : "").append(e.name).append(' ').append(e.mb).append('M');
             }
-            top = new Top(names, panelLabels, mb, MemLogic.topLine(shortNames, mb, MemLogic.OVERLAY_TOP_COUNT),
-                    SystemClock.elapsedRealtime(), source);
+            top = new Top(names, panelLabels, mb, SystemClock.elapsedRealtime(), source);
             topStatus = "ok";
             topFailureLogged = false;
             Log.i(TAG, log.toString());
-            Handler h = handler;
-            if (h != null) h.post(this::refreshOverlay);
             pushPanel();
             if (labelLoads > 0) releaseLabelResources(); // 結果已送出，再釋放查名稱時載入的資源表
         } catch (Exception e) {
@@ -573,7 +592,7 @@ final class MemMonitor {
                 Log.w(TAG, "執行 dumpsys 失敗：" + e);
             }
         } finally {
-            topRunning.set(false);
+            finishTop();
         }
     }
 
@@ -648,6 +667,7 @@ final class MemMonitor {
     // ---- AVDMEM01 回應（交握執行緒呼叫）----
 
     String json() {
+        refreshTopForJson();
         MemLogic.Status s = new MemLogic.Status();
         synchronized (this) {
             s.availMb = availMb;
