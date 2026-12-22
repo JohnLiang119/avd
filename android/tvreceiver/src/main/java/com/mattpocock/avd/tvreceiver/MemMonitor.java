@@ -152,6 +152,8 @@ final class MemMonitor {
     private final HashMap<String, String> labels = new HashMap<>();
     /** 程序名稱 → 套件名；只在 avd-mem-top 使用。 */
     private final HashMap<String, String> processPackages = new HashMap<>();
+    /** 這次查詢實際呼叫 getApplicationLabel（載入該 App 資源表）的次數；只在 avd-mem-top 使用。 */
+    private int labelLoads;
     /** 等待畫面可見時才有值（主執行緒設定）。 */
     private volatile PanelListener panelListener;
     private volatile long sampledAtMs;
@@ -561,6 +563,7 @@ final class MemMonitor {
             Handler h = handler;
             if (h != null) h.post(this::refreshOverlay);
             pushPanel();
+            if (labelLoads > 0) releaseLabelResources(); // 結果已送出，再釋放查名稱時載入的資源表
         } catch (Exception e) {
             topRetryAtMs = SystemClock.elapsedRealtime() + MemLogic.TOP_RETRY_AFTER_FAILURE_MS;
             topStatus = "error";
@@ -611,6 +614,7 @@ final class MemMonitor {
         String cached = labels.get(pkg);
         if (cached != null) return cached;
         String label = "";
+        labelLoads++;
         try {
             PackageManager pm = context.getPackageManager();
             label = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)));
@@ -619,6 +623,26 @@ final class MemMonitor {
         if (labels.size() >= 64) labels.clear();
         labels.put(pkg, label);
         return label;
+    }
+
+    /**
+     * 查 App 名稱會為該 App 建立 Resources：映射它的 APK、解析資源表（.apk mmap 與 Native Heap）。名稱已快取，
+     * 這些 Resources 已無人引用，但前景時 ART 很少 GC，會一直留到離開畫面（v1.0.176 實測可見時 .apk mmap +8.5 MB）。
+     * 有新載入時，在這條一次性背景執行緒做兩輪 GC 與 finalization：第一輪執行 AssetManager 的 finalize，
+     * 第二輪讓不在 ResourcesManager LRU（最近 3 個）裡的 ApkAssets 解除映射（tv-memory-label-release D1）。
+     * 只在 avd-mem-top 呼叫。runFinalization 在新版 JDK 標為將移除，但 Android 9（目標電視）仍正常運作。
+     */
+    @SuppressWarnings("removal")
+    private void releaseLabelResources() {
+        int n = labelLoads;
+        labelLoads = 0;
+        long t0 = SystemClock.elapsedRealtime();
+        Runtime rt = Runtime.getRuntime();
+        for (int i = 0; i < 2; i++) {
+            rt.gc();
+            System.runFinalization();
+        }
+        Log.i(TAG, "查 App 名稱載入 " + n + " 個資源表，已釋放（" + (SystemClock.elapsedRealtime() - t0) + " ms）");
     }
 
     // ---- AVDMEM01 回應（交握執行緒呼叫）----
