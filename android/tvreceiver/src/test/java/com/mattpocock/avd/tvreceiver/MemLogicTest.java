@@ -372,6 +372,27 @@ public class MemLogicTest {
     }
 
     @Test
+    public void overlayClockIsTwelveHourWithoutLeadingZero() {
+        long h = 3_600_000L;
+        long m = 60_000L;
+        assertEquals("12:00", MemLogic.overlayClock(0, 0));              // 午夜
+        assertEquals("12:05", MemLogic.overlayClock(5 * m, 0));
+        assertEquals("9:00", MemLogic.overlayClock(9 * h, 0));           // 小時不補零
+        assertEquals("11:59", MemLogic.overlayClock(11 * h + 59 * m, 0));
+        assertEquals("12:30", MemLogic.overlayClock(12 * h + 30 * m, 0)); // 中午
+        assertEquals("1:07", MemLogic.overlayClock(13 * h + 7 * m, 0));
+        assertEquals("11:59", MemLogic.overlayClock(23 * h + 59 * m + 59_999, 0)); // 秒不進位
+        // 時區偏移：UTC 07:07 在 UTC+8 是 15:07；跨日
+        assertEquals("3:07", MemLogic.overlayClock(7 * h + 7 * m, 8 * h));
+        assertEquals("12:10", MemLogic.overlayClock(16 * h + 10 * m, 8 * h));
+        // 負偏移與 1970 年以前的時間
+        assertEquals("7:00", MemLogic.overlayClock(0, -5 * h));
+        assertEquals("11:59", MemLogic.overlayClock(-1, 0));
+        // 實際日期：2026-12-22 15:07:30 UTC+8
+        assertEquals("3:07", MemLogic.overlayClock(1_797_923_250_000L, 8 * h));
+    }
+
+    @Test
     public void alertDotIsTwentyPercentLargerButSmallerThanCapsule() {
         assertEquals(12, MemLogic.OVERLAY_DOT_DP);
         assertEquals(29, MemLogic.alertDotPx(24)); // density 2：24 px → 29 px
