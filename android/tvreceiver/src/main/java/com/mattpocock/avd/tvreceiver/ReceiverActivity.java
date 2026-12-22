@@ -69,12 +69,16 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     /** 左欄寬度的量測樣板：比實際資料略寬，第一次排版就是最終寬度（tv-memory-panel-wide D1）。 */
     private static final String LEFT_SAMPLE_AVAIL = "可用 9999 MB（99%）／共 9999 MB";
     private static final String LEFT_SAMPLE_SWAP = "交換區 9999／9999 MB（100%）";
+    /** 自動清理那行的最長樣板（tv-auto-clean D4）。 */
+    private static final String LEFT_SAMPLE_CLEAN = "上次自動清理：23:59 殺 3 個，+9999M";
     private LinearLayout memPanel;
     private LinearLayout memLeft;
     private TextView memTitle;
     private TextView memAvail;
     private TextView memSwap;
     private TextView memUpdated;
+    /** 「上次自動清理：HH:mm 殺 N 個，+XXM」；還沒清理過不顯示（tv-auto-clean D4）。 */
+    private TextView memClean;
     /** 明細 3 欄 × 4 列，第 i 筆在第 i / TOP_ROWS 欄、第 i % TOP_ROWS 列（先由上到下填第 1 欄）。 */
     private static final int TOP_ROWS = 4;
     private static final int TOP_COLS = 3;
@@ -281,6 +285,7 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     private int leftWidth() {
         int w = Math.max(textWidth(memAvail, LEFT_SAMPLE_AVAIL), textWidth(memSwap, LEFT_SAMPLE_SWAP));
         w = Math.max(w, textWidth(memTitle, "記憶體　充足"));
+        w = Math.max(w, textWidth(memClean, LEFT_SAMPLE_CLEAN));
         int inner = getResources().getDisplayMetrics().widthPixels - dp(96) - dp(24);
         return Math.min(w + dp(4), Math.max(dp(120), inner * 35 / 100));
     }
@@ -302,7 +307,7 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     }
 
     /**
-     * 左欄（依樣板文字寬度）狀態／可用／交換區／更新於｜右欄（其餘寬度）吃記憶體明細 3 欄 × 4 列。
+     * 左欄（依樣板文字寬度）狀態／可用／交換區／更新於（／上次自動清理）｜右欄（其餘寬度）吃記憶體明細 3 欄 × 4 列。
      * 不可聚焦、文字不可選取（tv-memory-panel-wide D1）。
      */
     private LinearLayout buildMemPanel() {
@@ -322,10 +327,13 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
         memAvail = memText(MemLogic.panelAvailLine(-1, -1), 14, MEM_TEXT);
         memSwap = memText("", 14, MEM_TEXT);
         memUpdated = memText("", 13, MEM_NOTE);
+        memClean = memText("", 13, MEM_NOTE);
+        memClean.setVisibility(View.GONE);
         memLeft.addView(memTitle, fullWidth());
         memLeft.addView(memAvail, fullWidth());
         memLeft.addView(memSwap, fullWidth());
         memLeft.addView(memUpdated, fullWidth());
+        memLeft.addView(memClean, fullWidth());
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(leftWidth(), ViewGroup.LayoutParams.WRAP_CONTENT);
         leftLp.setMargins(0, 0, dp(16), 0);
         panel.addView(memLeft, leftLp);
@@ -445,6 +453,9 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
         memAvail.setText(MemLogic.panelAvailLine(p.availMb, p.totalMb));
         memSwap.setText(MemLogic.panelSwapLine(p.swapUsedMb, p.swapTotalMb));
         memUpdated.setText(p.sampledAtMs > 0 ? "更新於 " + clock.format(new Date(p.sampledAtMs)) : "");
+        setIfChanged(memClean, p.cleanLine);
+        int cleanVisibility = p.cleanLine.isEmpty() ? View.GONE : View.VISIBLE;
+        if (memClean.getVisibility() != cleanVisibility) memClean.setVisibility(cleanVisibility);
         for (int i = 0; i < memTopName.length; i++) {
             String name, mb, pct;
             if (p.topState == MemMonitor.Panel.TOP_OK) {
