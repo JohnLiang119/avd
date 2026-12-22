@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Prime 鍵對應</string>
+    <string name="service_label">Prime 鍵對應</string>
+    <string name="service_description">Prime 鍵對應：攔截遙控器的 Prime Video 鍵，單按開 SmartTube、雙按開 HGTV。只處理這一個按鍵，不讀取畫面內容、不連網。</string>
+</resources>

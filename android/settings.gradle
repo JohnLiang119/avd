@@ -1,6 +1,8 @@
 include ':app'
 // 電視端「AVD 鏡頭接收」（OpenSpec live-camera-hotspot）
 include ':tvreceiver'
+// 電視遙控器 Prime Video 鍵：單按 SmartTube、雙按 HGTV（OpenSpec tv-prime-key）
+include ':primekey'
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
 
