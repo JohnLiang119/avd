@@ -8,23 +8,25 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 
 /**
- * 右上角的記憶體浮窗（OpenSpec tv-memory-monitor design.md D5；tv-memory-overlay-dot D1）。只在主執行緒使用。
+ * 右上角的浮窗（OpenSpec tv-memory-monitor design.md D5；tv-memory-overlay-dot D1；tv-overlay-net-speed D3）。
+ * 只在主執行緒使用。
  *
- * 全程只有一個 View、只 addView 一次。只顯示一個半透明圓點，以顏色表示狀態，沒有任何文字：
- * 綠點 12 dp；黃／紅大 20%、與綠點同圓心。視窗固定為大圓點的大小，狀態改變只重畫，不重新量測或調整視窗。
- * 以軟體繪製（不初始化 RenderThread／EGL），不可聚焦、不攔截按鍵。
+ * 全程只有一個 View、只 addView 一次。右邊是表示記憶體狀態的半透明圓點（綠點 12 dp；黃／紅大 20%、同圓心），
+ * 左邊同一排是網路速度「↓ 1.2 MB/s  ↑ 0.3 MB/s」。視窗大小建立時算好、之後不變，狀態或速度改變只重畫；
+ * 圓點在螢幕上的位置與只有圓點時相同。以軟體繪製（不初始化 RenderThread／EGL），不可聚焦、不攔截按鍵。
  */
 final class MemOverlay {
 
     private static final String TAG = ReceiverService.TAG;
 
     private final WindowManager wm;
-    private final DotView view;
+    private final OverlayView view;
     private final WindowManager.LayoutParams lp;
     private final float density;
     private boolean attached;
@@ -34,7 +36,7 @@ final class MemOverlay {
         Context ctx = softwareRendering(base);
         wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
         density = base.getResources().getDisplayMetrics().density;
-        view = new DotView(ctx, Math.round(MemLogic.OVERLAY_DOT_DP * density));
+        view = new OverlayView(ctx, Math.round(MemLogic.OVERLAY_DOT_DP * density));
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -74,11 +76,12 @@ final class MemOverlay {
         return Math.round(v * density);
     }
 
-    /** 視窗比綠點大，往外移半個差距，綠點的圓心就與以前（12 dp 視窗內縮 24 dp）相同。 */
+    /**
+     * 圓點在視窗最右一欄、垂直置中；視窗往左上補償，綠點的圓心就與以前（12 dp 視窗內縮 24 dp）相同。
+     */
     private void applyPosition() {
-        int out = (view.size - view.greenPx) / 2;
-        lp.x = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDx(shiftIndex)) - out;
-        lp.y = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDy(shiftIndex)) - out;
+        lp.x = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDx(shiftIndex)) - (view.dotSize - view.greenPx) / 2;
+        lp.y = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDy(shiftIndex)) - (view.height - view.greenPx) / 2;
     }
 
     boolean isAttached() {
@@ -112,6 +115,11 @@ final class MemOverlay {
         view.setLevel(level);
     }
 
+    /** 網路速度的兩個數字（已格式化，例如 "1.2"、"12"、"0.0"）。 */
+    void showSpeed(String down, String up) {
+        view.setSpeed(down, up);
+    }
+
     /** 防燒屏：依固定順序換到下一個位置（±4 dp 內）。 */
     void shift() {
         shiftIndex = (shiftIndex + 1) % MemLogic.shiftCount();
@@ -124,21 +132,62 @@ final class MemOverlay {
         }
     }
 
-    /** 自訂 View＋Canvas：固定大小，畫一個圓點；只在狀態改變時重畫。 */
-    static final class DotView extends View {
+    /**
+     * 自訂 View＋Canvas：固定大小，由左到右為「↓ 」、下載數字欄、「 MB/s  ↑ 」、上傳數字欄、「 MB/s」、8 dp、圓點欄。
+     * 數字在固定寬度的欄位裡靠右，其他文字永遠不動；只在內容改變時重畫。
+     */
+    static final class OverlayView extends View {
+
+        private static final String DOWN_PREFIX = "\u2193 ";
+        private static final String MIDDLE = " MB/s  \u2191 ";
+        private static final String UNIT = " MB/s";
+        private static final int TEXT_SP = 15;
+        private static final int GAP_DP = 8;
+        private static final int OUTLINE_COLOR = 0x99000000;
 
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
         /** 綠點直徑（px）。 */
         final int greenPx;
-        /** 視窗邊長（px）＝黃／紅圓點直徑。 */
-        final int size;
+        /** 黃／紅圓點直徑＝圓點欄寬（px）。 */
+        final int dotSize;
+        final int width;
+        final int height;
+        private final float pad;
+        private final float numWidth;
+        private final float baseline;
 
         private int level = MemLogic.GREEN;
+        private String down = "0.0";
+        private String up = "0.0";
 
-        DotView(Context c, int greenPx) {
+        OverlayView(Context c, int greenPx) {
             super(c);
             this.greenPx = greenPx;
-            size = MemLogic.alertDotPx(greenPx);
+            dotSize = MemLogic.alertDotPx(greenPx);
+            float density = c.getResources().getDisplayMetrics().density;
+            text.setColor(0xFFFFFFFF);
+            text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, TEXT_SP,
+                    c.getResources().getDisplayMetrics()));
+            text.setFontFeatureSettings("tnum"); // 等寬數字（字型支援時）
+            outline.set(text);
+            outline.setColor(OUTLINE_COLOR);
+            outline.setStyle(Paint.Style.STROKE);
+            outline.setStrokeJoin(Paint.Join.ROUND);
+            float stroke = Math.max(2f, Math.round(1.5f * density));
+            outline.setStrokeWidth(stroke);
+            pad = stroke;
+            numWidth = Math.max(text.measureText("99.9"),
+                    Math.max(text.measureText(String.valueOf(NetSpeed.MAX_WHOLE)), text.measureText(NetSpeed.UNAVAILABLE)));
+            // 文字總寬即「↓ 99.9 MB/s  ↑ 99.9 MB/s」
+            float textWidth = text.measureText(DOWN_PREFIX) + numWidth + text.measureText(MIDDLE) + numWidth
+                    + text.measureText(UNIT);
+            Paint.FontMetrics fm = text.getFontMetrics();
+            int textHeight = (int) Math.ceil(fm.descent - fm.ascent + 2 * stroke);
+            width = (int) Math.ceil(pad + textWidth) + Math.round(GAP_DP * density) + dotSize;
+            height = Math.max(dotSize, textHeight);
+            baseline = height / 2f - (fm.ascent + fm.descent) / 2f;
         }
 
         void setLevel(int newLevel) {
@@ -148,22 +197,50 @@ final class MemOverlay {
             invalidate();
         }
 
+        void setSpeed(String newDown, String newUp) {
+            if (newDown.equals(down) && newUp.equals(up)) return;
+            down = newDown;
+            up = newUp;
+            invalidate();
+        }
+
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            Log.i(TAG, "記憶體浮窗已顯示（硬體加速=" + isHardwareAccelerated() + "）");
+            Log.i(TAG, "記憶體浮窗已顯示（硬體加速=" + isHardwareAccelerated() + "，" + width + "×" + height + " px）");
         }
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            setMeasuredDimension(size, size);
+            setMeasuredDimension(width, height);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float d = level == MemLogic.GREEN ? greenPx : size;
+            float x = pad;
+            x = drawLeft(canvas, DOWN_PREFIX, x);
+            x += numWidth;
+            drawRight(canvas, down, x);
+            x = drawLeft(canvas, MIDDLE, x);
+            x += numWidth;
+            drawRight(canvas, up, x);
+            drawLeft(canvas, UNIT, x);
+
+            float d = level == MemLogic.GREEN ? greenPx : dotSize;
             fill.setColor(MemLogic.overlayDotColor(level));
-            canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, d / 2f, fill);
+            canvas.drawCircle(width - dotSize / 2f, height / 2f, d / 2f, fill);
+        }
+
+        /** 由 x 開始畫，先描邊再白字；回傳結束位置。 */
+        private float drawLeft(Canvas canvas, String s, float x) {
+            canvas.drawText(s, x, baseline, outline);
+            canvas.drawText(s, x, baseline, text);
+            return x + text.measureText(s);
+        }
+
+        /** 靠右對齊到 right。 */
+        private void drawRight(Canvas canvas, String s, float right) {
+            drawLeft(canvas, s, right - text.measureText(s));
         }
     }
 }
