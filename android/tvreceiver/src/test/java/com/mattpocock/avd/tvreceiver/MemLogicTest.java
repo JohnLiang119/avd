@@ -388,12 +388,54 @@ public class MemLogicTest {
         assertEquals("偏低", MemLogic.levelText(MemLogic.YELLOW));
         assertEquals("不足", MemLogic.levelText(MemLogic.RED));
         assertEquals("—", MemLogic.levelText(-1));
-        assertEquals("可用 687 MB／共 1831 MB", MemLogic.panelAvailLine(687, 1831));
+        // 可用與交換區加比例，四捨五入到整數（tv-memory-panel-wide D2）
+        assertEquals("可用 724 MB（40%）／共 1831 MB", MemLogic.panelAvailLine(724, 1831)); // 39.54%
+        assertEquals("可用 687 MB（38%）／共 1831 MB", MemLogic.panelAvailLine(687, 1831)); // 37.52%
         assertEquals("可用 —", MemLogic.panelAvailLine(-1, 1831));
-        assertEquals("交換區 136／199 MB", MemLogic.panelSwapLine(136, 199));
+        assertEquals("可用 687 MB", MemLogic.panelAvailLine(687, -1)); // 總量未知不顯示比例
+        assertEquals("交換區 95／199 MB（48%）", MemLogic.panelSwapLine(95, 199)); // 47.74%
+        assertEquals("交換區 0／199 MB（0%）", MemLogic.panelSwapLine(0, 199));
+        assertEquals("交換區 199／199 MB（100%）", MemLogic.panelSwapLine(199, 199));
         assertEquals("交換區 無", MemLogic.panelSwapLine(0, 0));
         assertEquals("144 MB", MemLogic.panelMb(144));
         assertEquals("1228 MB", MemLogic.panelMb(1228));
+    }
+
+    @Test
+    public void panelPercentOfTotalMemory() {
+        // 使用者回報的實機數字：總記憶體 1831 MB
+        assertEquals("8%", MemLogic.panelPercent(146, 1831)); // Google Play 服務 7.97%
+        assertEquals("7%", MemLogic.panelPercent(135, 1831)); // Netflix 7.37%
+        assertEquals("6%", MemLogic.panelPercent(118, 1831)); // 6.44%
+        assertEquals("6%", MemLogic.panelPercent(111, 1831)); // 6.06%
+        assertEquals("2%", MemLogic.panelPercent(44, 1831)); // 2.40%
+        assertEquals("2%", MemLogic.panelPercent(38, 1831)); // 2.08%
+        // 小於 1% 顯示 <1%，不顯示 0%；剛好 1% 以上才四捨五入
+        assertEquals("<1%", MemLogic.panelPercent(18, 1831)); // 0.98%
+        assertEquals("<1%", MemLogic.panelPercent(0, 1831));
+        assertEquals("1%", MemLogic.panelPercent(19, 1831)); // 1.04%
+        assertEquals("1%", MemLogic.panelPercent(27, 1831)); // 1.47%
+        assertEquals("2%", MemLogic.panelPercent(28, 1831)); // 1.53%
+        assertEquals("100%", MemLogic.panelPercent(1831, 1831));
+        assertEquals("100%", MemLogic.panelPercent(2000, 1831)); // 不超過 100%
+        assertEquals("", MemLogic.panelPercent(146, -1)); // 總量未知
+        assertEquals("", MemLogic.panelPercent(-1, 1831));
+        // 用畫面上的 MB 驗算，誤差不超過 1 個百分點
+        for (int mb = 0; mb <= 1831; mb++) {
+            String t = MemLogic.panelPercent(mb, 1831);
+            double exact = mb * 100.0 / 1831;
+            if (exact < 1) {
+                assertEquals("<1%", t);
+            } else {
+                assertTrue(t, Math.abs(Integer.parseInt(t.substring(0, t.length() - 1)) - exact) <= 0.5);
+            }
+        }
+    }
+
+    @Test
+    public void topCountIsThreeColumnsOfFour() {
+        assertEquals(12, MemLogic.TOP_COUNT);
+        assertEquals(2, MemLogic.OVERLAY_TOP_COUNT); // 浮窗維持前 2 名
     }
 
     // ---- 同一 App 的多個程序合併（tv-memory-panel-detail D2）----
@@ -442,7 +484,7 @@ public class MemLogicTest {
                 "com.p1", 60_000L, "com.p2", 50_000L, "com.p3", 45_000L, "com.p4", 35_000L,
                 "com.p5", 25_000L, "com.p6", 20_000L, "com.p7", 15_000L, "com.p8", 10_000L,
                 "com.p1:sub", 1_000L);
-        List<MemLogic.TopEntry> out = MemLogic.mergeByPackage(in, r, MemLogic.TOP_COUNT);
+        List<MemLogic.TopEntry> out = MemLogic.mergeByPackage(in, r, 8);
         assertEquals(8, out.size());
         assertEquals("com.google.android.gms", out.get(0).name);
         assertEquals(70_000L, out.get(0).kb);
@@ -539,7 +581,7 @@ public class MemLogicTest {
         long base = 1_734_564_300_000L;
         for (int i = 0; i < MemLogic.HISTORY_CAPACITY; i++) h.record(base + i * 60_000L, 30000, MemLogic.RED);
         MemLogic.Status s = new MemLogic.Status();
-        // 等待畫面版本回傳最多 8 筆（tv-memory-panel-detail D4），以長套件名估最大長度
+        // 回傳最多 TOP_COUNT（12）筆（tv-memory-panel-wide D3），以長套件名估最大長度
         s.topNames = new String[MemLogic.TOP_COUNT];
         s.topMb = new int[MemLogic.TOP_COUNT];
         for (int i = 0; i < MemLogic.TOP_COUNT; i++) {
