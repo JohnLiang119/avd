@@ -12,7 +12,9 @@
 ## 3. 驗證與發布
 
 - [x] 3.1 本機：JUnit、以 Android 框架 jar 編譯、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版 1.0.179、PR、合併、確認 Release 含 TVReceiver APK。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功；進版 1.0.179、PR、合併、確認 Release 含 TVReceiver APK。
+  - 2026-12-22：開發分支編譯（run 51002065373）成功，`:tvreceiver:testDebugUnitTest` 有執行；
+    PR #36 合併，v1.0.179 Release 含 `TVReceiver_1.0.179.apk`（103,077 bytes，v1.0.178 為 104,581）。
 - [ ] 3.3 實機（使用者）：
   - 黃、紅時右上角只有純色圓點，沒有文字。
   - 綠→黃→紅→綠的切換時機與之前一致。
