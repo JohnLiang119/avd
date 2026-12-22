@@ -6,20 +6,17 @@ import android.content.pm.ApplicationInfo;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
-import android.graphics.RectF;
 import android.os.Build;
 import android.util.Log;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 
-import java.util.Objects;
-
 /**
- * 右上角的記憶體浮窗（OpenSpec tv-memory-monitor design.md D5）。只在主執行緒使用。
+ * 右上角的記憶體浮窗（OpenSpec tv-memory-monitor design.md D5；tv-memory-overlay-dot D1）。只在主執行緒使用。
  *
- * 全程只有一個 View、只 addView 一次；狀態改變時更新文字與顏色。綠：半透明小圓點；黃／紅：膠囊顯示可用量與前幾名。
+ * 全程只有一個 View、只 addView 一次。只顯示一個半透明圓點，以顏色表示狀態，沒有任何文字：
+ * 綠點 12 dp；黃／紅大 20%、與綠點同圓心。視窗固定為大圓點的大小，狀態改變只重畫，不重新量測或調整視窗。
  * 以軟體繪製（不初始化 RenderThread／EGL），不可聚焦、不攔截按鍵。
  */
 final class MemOverlay {
@@ -27,7 +24,7 @@ final class MemOverlay {
     private static final String TAG = ReceiverService.TAG;
 
     private final WindowManager wm;
-    private final BadgeView view;
+    private final DotView view;
     private final WindowManager.LayoutParams lp;
     private final float density;
     private boolean attached;
@@ -37,7 +34,7 @@ final class MemOverlay {
         Context ctx = softwareRendering(base);
         wm = (WindowManager) base.getSystemService(Context.WINDOW_SERVICE);
         density = base.getResources().getDisplayMetrics().density;
-        view = new BadgeView(ctx);
+        view = new DotView(ctx, Math.round(MemLogic.OVERLAY_DOT_DP * density));
         lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -77,9 +74,11 @@ final class MemOverlay {
         return Math.round(v * density);
     }
 
+    /** 視窗比綠點大，往外移半個差距，綠點的圓心就與以前（12 dp 視窗內縮 24 dp）相同。 */
     private void applyPosition() {
-        lp.x = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDx(shiftIndex));
-        lp.y = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDy(shiftIndex));
+        int out = (view.size - view.greenPx) / 2;
+        lp.x = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDx(shiftIndex)) - out;
+        lp.y = dp(MemLogic.OVERLAY_INSET_DP + MemLogic.shiftDy(shiftIndex)) - out;
     }
 
     boolean isAttached() {
@@ -108,9 +107,9 @@ final class MemOverlay {
         }
     }
 
-    /** availMb 只在黃／紅時使用；top 為 null 時不顯示第二行。 */
-    void show(int level, int availMb, String top) {
-        view.setContent(level, availMb, top);
+    /** 依狀態換圓點顏色與大小。 */
+    void show(int level) {
+        view.setLevel(level);
     }
 
     /** 防燒屏：依固定順序換到下一個位置（±4 dp 內）。 */
@@ -125,52 +124,27 @@ final class MemOverlay {
         }
     }
 
-    /** 自訂 View＋Canvas；只在內容改變時重新量測與繪製。 */
-    static final class BadgeView extends View {
-
-        private static final int DOT_GREEN = 0x8022C55E;   // 綠，alpha 0.5
-        private static final int BG_YELLOW = 0xD9FACC15;   // 黃，alpha 約 0.85
-        private static final int BG_RED = 0xD9DC2626;      // 紅，alpha 約 0.85
-        private static final int TEXT_DARK = 0xFF111827;
-        private static final int TEXT_LIGHT = 0xFFFFFFFF;
+    /** 自訂 View＋Canvas：固定大小，畫一個圓點；只在狀態改變時重畫。 */
+    static final class DotView extends View {
 
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint text1 = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint text2 = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-        private final int dot;
-        private final int padH;
-        private final int padV;
-        private final int gap;
-        private final float corner;
+        /** 綠點直徑（px）。 */
+        final int greenPx;
+        /** 視窗邊長（px）＝黃／紅圓點直徑。 */
+        final int size;
 
         private int level = MemLogic.GREEN;
-        private String line1 = "";
-        private String line2;
 
-        BadgeView(Context c) {
+        DotView(Context c, int greenPx) {
             super(c);
-            float d = c.getResources().getDisplayMetrics().density;
-            dot = Math.round(12 * d);
-            padH = Math.round(12 * d);
-            padV = Math.round(6 * d);
-            gap = Math.round(2 * d);
-            corner = 12 * d;
-            text1.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20, c.getResources().getDisplayMetrics()));
-            text1.setFakeBoldText(true);
-            text2.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15, c.getResources().getDisplayMetrics()));
+            this.greenPx = greenPx;
+            size = MemLogic.alertDotPx(greenPx);
         }
 
-        void setContent(int newLevel, int availMb, String top) {
-            boolean green = newLevel != MemLogic.YELLOW && newLevel != MemLogic.RED;
-            int lvl = green ? MemLogic.GREEN : newLevel;
-            String l1 = green ? "" : MemLogic.availLine(availMb);
-            String l2 = green ? null : top;
-            if (lvl == level && l1.equals(line1) && Objects.equals(l2, line2)) return;
+        void setLevel(int newLevel) {
+            int lvl = newLevel == MemLogic.YELLOW || newLevel == MemLogic.RED ? newLevel : MemLogic.GREEN;
+            if (lvl == level) return;
             level = lvl;
-            line1 = l1;
-            line2 = l2;
-            requestLayout();
             invalidate();
         }
 
@@ -182,41 +156,14 @@ final class MemOverlay {
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            if (level == MemLogic.GREEN) {
-                setMeasuredDimension(dot, dot);
-                return;
-            }
-            float w = text1.measureText(line1);
-            int h = (int) Math.ceil(text1.descent() - text1.ascent());
-            if (line2 != null) {
-                w = Math.max(w, text2.measureText(line2));
-                h += gap + (int) Math.ceil(text2.descent() - text2.ascent());
-            }
-            setMeasuredDimension((int) Math.ceil(w) + 2 * padH, h + 2 * padV);
+            setMeasuredDimension(size, size);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            int w = getWidth(), h = getHeight();
-            if (level == MemLogic.GREEN) {
-                fill.setColor(DOT_GREEN);
-                canvas.drawCircle(w / 2f, h / 2f, Math.min(w, h) / 2f, fill);
-                return;
-            }
-            boolean red = level == MemLogic.RED;
-            fill.setColor(red ? BG_RED : BG_YELLOW);
-            rect.set(0, 0, w, h);
-            float r = line2 == null ? h / 2f : corner;
-            canvas.drawRoundRect(rect, r, r, fill);
-            int color = red ? TEXT_LIGHT : TEXT_DARK;
-            text1.setColor(color);
-            text2.setColor(color);
-            float y = padV - text1.ascent();
-            canvas.drawText(line1, padH, y, text1);
-            if (line2 != null) {
-                y += text1.descent() + gap - text2.ascent();
-                canvas.drawText(line2, padH, y, text2);
-            }
+            float d = level == MemLogic.GREEN ? greenPx : size;
+            fill.setColor(MemLogic.overlayDotColor(level));
+            canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, d / 2f, fill);
         }
     }
 }

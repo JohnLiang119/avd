@@ -50,22 +50,24 @@ final class MemLogic {
     static final long TOP_MIN_INTERVAL_MS = 30_000;
     static final long TOP_TIMEOUT_MS = 10_000;
     static final long TOP_RETRY_AFTER_FAILURE_MS = 10 * 60_000;
-    /** 前幾名超過這麼久就不再顯示在浮窗上（JSON 照給並附 topAge）。 */
-    static final long TOP_SHOW_MAX_AGE_MS = 5 * 60_000;
+    /** AVDMEM01 觸發查詢時最多等多久，讓這次回應帶新結果（tv-memory-overlay-dot D2）。 */
+    static final long TOP_JSON_WAIT_MS = 3_000;
     /** 等待畫面明細與 AVDMEM01 的 top 最多幾筆（同一個 App 合併後；3 欄 × 4 列，tv-memory-panel-wide）。 */
     static final int TOP_COUNT = 12;
     /** 解析 dumpsys 時最多保留幾個程序（合併前）。 */
     static final int PARSE_MAX_PROCESSES = 200;
-    static final int OVERLAY_TOP_COUNT = 2;
-    /**
-     * 浮窗名稱的最大寬度（半形字為 1、全形字為 2；tv-memory-panel D3）：中文約 8 個字，英文 16 個字母
-     * （1.0.171 以固定 8 個字截斷，SmartTube 會被截成 SmartTub）。
-     */
-    static final int LABEL_MAX_WIDTH = 16;
 
-    // ---- 浮窗（D5、D6）----
+    // ---- 浮窗（D5、D6；只顯示顏色，tv-memory-overlay-dot D1）----
 
     static final int OVERLAY_INSET_DP = 24;
+    /** 綠點直徑。 */
+    static final int OVERLAY_DOT_DP = 12;
+    /** 黃／紅圓點是綠點的幾倍（同圓心）。 */
+    static final float OVERLAY_ALERT_SCALE = 1.2f;
+    /** 三種狀態的圓點都是半透明（alpha 0.5），只有顏色不同。 */
+    static final int DOT_GREEN = 0x8022C55E;
+    static final int DOT_YELLOW = 0x80FACC15;
+    static final int DOT_RED = 0x80DC2626;
     static final long SHIFT_INTERVAL_MS = 10 * 60_000;
     static final long OVERLAY_RETRY_MS = 60_000;
     /** 防燒屏的位移順序（dp），都在 ±4 dp 內。 */
@@ -134,6 +136,16 @@ final class MemLogic {
 
     static int shiftCount() {
         return SHIFTS.length;
+    }
+
+    /** 圓點顏色：黃、紅各自的顏色，其他（綠或尚未取樣）為綠。 */
+    static int overlayDotColor(int level) {
+        return level == RED ? DOT_RED : level == YELLOW ? DOT_YELLOW : DOT_GREEN;
+    }
+
+    /** 黃／紅圓點的直徑（px）：綠點的 1.2 倍。 */
+    static int alertDotPx(int greenPx) {
+        return Math.round(greenPx * OVERLAY_ALERT_SCALE);
     }
 
     static int shiftDx(int index) {
@@ -428,18 +440,8 @@ final class MemLogic {
         return c > 0 ? processName.substring(0, c) : processName;
     }
 
-    /** 浮窗用的短名稱：App 名稱（無或等於套件名時用套件名最後一段），超過 LABEL_MAX_WIDTH 截斷加「…」。 */
-    static String shortLabel(String label, String pkg) {
-        String s = cleanLabel(label);
-        if (s.isEmpty() || s.equals(pkg)) {
-            int dot = pkg.lastIndexOf('.');
-            s = dot >= 0 && dot < pkg.length() - 1 ? pkg.substring(dot + 1) : pkg;
-        }
-        return truncateByWidth(s, LABEL_MAX_WIDTH);
-    }
-
     /**
-     * 系統名稱太籠統、使用者看不出是什麼的 App（只用於等待畫面明細；浮窗與 AVDMEM01 不變；tv-memory-label-release D2）。
+     * 系統名稱太籠統、使用者看不出是什麼的 App（只用於等待畫面明細；AVDMEM01 不變；tv-memory-label-release D2）。
      * com.google.android.katniss 是 Android TV 的 Google App（遙控器語音搜尋與 Google 助理），系統名稱只有「Google」。
      */
     private static final String[][] PANEL_LABELS = {
@@ -460,40 +462,6 @@ final class MemLogic {
 
     private static String cleanLabel(String label) {
         return label == null ? "" : label.replaceAll("\\s+", " ").trim();
-    }
-
-    /** 顯示寬度：中日韓文字與全形符號為 2，其餘為 1。 */
-    static int charWidth(int cp) {
-        boolean wide = (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3)
-                || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFF60)
-                || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x3FFFD);
-        return wide ? 2 : 1;
-    }
-
-    static int displayWidth(String s) {
-        int w = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            w += charWidth(cp);
-            i += Character.charCount(cp);
-        }
-        return w;
-    }
-
-    /** 依顯示寬度截斷：超過 maxWidth 時保留前段並加「…」（「…」算 1），總寬不超過 maxWidth。 */
-    static String truncateByWidth(String s, int maxWidth) {
-        if (s == null) return "";
-        if (displayWidth(s) <= maxWidth) return s;
-        int w = 0, end = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            int cw = charWidth(cp);
-            if (w + cw > maxWidth - 1) break;
-            w += cw;
-            i += Character.charCount(cp);
-            end = i;
-        }
-        return s.substring(0, end).trim() + "…";
     }
 
     // ---- 等待畫面的記憶體區塊（tv-memory-panel D2）----
@@ -544,22 +512,6 @@ final class MemLogic {
     /** 明細右側的數字「144 MB」（名稱與數字分開排版，數字靠右；tv-memory-panel-detail D1）。 */
     static String panelMb(int mb) {
         return mb + " MB";
-    }
-
-    /** 「HGTV 118M　Netflix 115M」（全形空白分隔），最多 count 名；沒有資料回傳 null。 */
-    static String topLine(String[] labels, int[] mb, int count) {
-        int n = Math.min(count, Math.min(labels.length, mb.length));
-        if (n <= 0) return null;
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < n; i++) {
-            if (i > 0) sb.append('\u3000');
-            sb.append(labels[i]).append(' ').append(mb[i]).append('M');
-        }
-        return sb.toString();
-    }
-
-    static String availLine(int availMb) {
-        return "可用 " + availMb + "M";
     }
 
     // ---- AVDMEM01 的 JSON（D9）----

@@ -352,28 +352,33 @@ public class MemLogicTest {
     public void labels() {
         assertEquals("com.netflix.ninja", MemLogic.packageOf("com.netflix.ninja:service"));
         assertEquals("com.hgtv.star", MemLogic.packageOf("com.hgtv.star"));
-        assertEquals("Netflix", MemLogic.shortLabel("Netflix", "com.netflix.ninja"));
-        assertEquals("ninja", MemLogic.shortLabel(null, "com.netflix.ninja"));
-        assertEquals("ninja", MemLogic.shortLabel("com.netflix.ninja", "com.netflix.ninja"));
-        assertEquals("ninja", MemLogic.shortLabel("  ", "com.netflix.ninja"));
-        // 依顯示寬度截斷（tv-memory-panel D3）：英文 16 個字母、中文 8 個字以內，超過加「…」
-        assertEquals("SmartTube", MemLogic.shortLabel("SmartTube", "com.liskovsoft.smarttubetv.beta"));
-        assertEquals("YouTube for And…", MemLogic.shortLabel("YouTube for Android TV", "com.google.android.youtube.tv"));
-        assertEquals("小米電視桌面系…", MemLogic.shortLabel("小米電視桌面系統主程式", "com.mitv.tvhome"));
-        assertEquals("A B", MemLogic.shortLabel("A\n B", "x.y"));
+    }
+
+    // ---- 浮窗只顯示顏色（tv-memory-overlay-dot D1）----
+
+    @Test
+    public void overlayDotColorsShareGreenAlpha() {
+        assertEquals(0x8022C55E, MemLogic.overlayDotColor(MemLogic.GREEN)); // 與 v1.0.178 的綠點相同
+        assertEquals(MemLogic.DOT_YELLOW, MemLogic.overlayDotColor(MemLogic.YELLOW));
+        assertEquals(MemLogic.DOT_RED, MemLogic.overlayDotColor(MemLogic.RED));
+        assertEquals(MemLogic.DOT_GREEN, MemLogic.overlayDotColor(-1)); // 尚未取樣
+        // 三種顏色透明度相同（alpha 0.5），只有顏色不同
+        int alpha = MemLogic.DOT_GREEN >>> 24;
+        assertEquals(0x80, alpha);
+        assertEquals(alpha, MemLogic.DOT_YELLOW >>> 24);
+        assertEquals(alpha, MemLogic.DOT_RED >>> 24);
+        assertEquals(0xFACC15, MemLogic.DOT_YELLOW & 0xFFFFFF); // 色相同原膠囊底色
+        assertEquals(0xDC2626, MemLogic.DOT_RED & 0xFFFFFF);
     }
 
     @Test
-    public void truncateByDisplayWidth() {
-        assertEquals(2, MemLogic.charWidth('中'));
-        assertEquals(1, MemLogic.charWidth('S'));
-        assertEquals(18, MemLogic.displayWidth("SmartTube 小米電視"));
-        assertEquals("SmartTube", MemLogic.truncateByWidth("SmartTube", 9));
-        assertEquals("SmartTu…", MemLogic.truncateByWidth("SmartTube", 8));
-        assertEquals("中文…", MemLogic.truncateByWidth("中文字很長", 6));
-        assertEquals("", MemLogic.truncateByWidth(null, 5));
-        // 截斷後總寬不超過上限
-        assertTrue(MemLogic.displayWidth(MemLogic.truncateByWidth("一二三四五六七八九十甲乙丙丁戊己", 28)) <= 28);
+    public void alertDotIsTwentyPercentLargerButSmallerThanCapsule() {
+        assertEquals(12, MemLogic.OVERLAY_DOT_DP);
+        assertEquals(29, MemLogic.alertDotPx(24)); // density 2：24 px → 29 px
+        assertEquals(14, MemLogic.alertDotPx(12)); // density 1
+        assertEquals(43, MemLogic.alertDotPx(36)); // density 3
+        // 原膠囊至少一行 20 sp 字加上下 6 dp（> 30 dp），圓點遠小於它
+        assertTrue(MemLogic.OVERLAY_DOT_DP * MemLogic.OVERLAY_ALERT_SCALE < 30);
     }
 
     @Test
@@ -384,10 +389,9 @@ public class MemLogicTest {
         assertEquals("com.hgtv.star", MemLogic.panelLabel("  ", "com.hgtv.star"));
         assertEquals("一二三四五六七八九十甲乙丙丁戊己", MemLogic.panelLabel("一二三四五六七八九十甲乙丙丁戊己", "x.y"));
         assertEquals("A B", MemLogic.panelLabel("A\n B", "x.y"));
-        // 系統名稱太籠統的 App 用對照表（tv-memory-label-release D2）；浮窗的 shortLabel 不受影響
+        // 系統名稱太籠統的 App 用對照表（tv-memory-label-release D2）
         assertEquals("Google 助理", MemLogic.panelLabel("Google", "com.google.android.katniss"));
         assertEquals("Google 助理", MemLogic.panelLabel(null, "com.google.android.katniss"));
-        assertEquals("Google", MemLogic.shortLabel("Google", "com.google.android.katniss"));
         assertEquals("Google", MemLogic.panelLabel("Google", "com.google.android.googlequicksearchbox"));
         assertEquals("充足", MemLogic.levelText(MemLogic.GREEN));
         assertEquals("偏低", MemLogic.levelText(MemLogic.YELLOW));
@@ -440,7 +444,7 @@ public class MemLogicTest {
     @Test
     public void topCountIsThreeColumnsOfFour() {
         assertEquals(12, MemLogic.TOP_COUNT);
-        assertEquals(2, MemLogic.OVERLAY_TOP_COUNT); // 浮窗維持前 2 名
+        assertEquals(3_000, MemLogic.TOP_JSON_WAIT_MS); // AVDMEM01 等新結果最多 3 秒（tv-memory-overlay-dot D2）
     }
 
     // ---- 同一 App 的多個程序合併（tv-memory-panel-detail D2）----
@@ -519,15 +523,6 @@ public class MemLogicTest {
         assertNull(MemLogic.parentName("com.google"));
         assertNull(MemLogic.parentName("system"));
         assertNull(MemLogic.parentName(null));
-    }
-
-    @Test
-    public void topLineJoinsWithFullWidthSpace() {
-        assertEquals("HGTV 118M\u3000Netflix 115M",
-                MemLogic.topLine(new String[]{"HGTV", "Netflix", "桌面"}, new int[]{118, 115, 53}, 2));
-        assertEquals("HGTV 118M", MemLogic.topLine(new String[]{"HGTV"}, new int[]{118}, 2));
-        assertNull(MemLogic.topLine(new String[0], new int[0], 2));
-        assertEquals("可用 425M", MemLogic.availLine(425));
     }
 
     // ---- JSON ----
