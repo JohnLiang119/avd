@@ -52,8 +52,8 @@ final class MemLogic {
     static final long TOP_RETRY_AFTER_FAILURE_MS = 10 * 60_000;
     /** 前幾名超過這麼久就不再顯示在浮窗上（JSON 照給並附 topAge）。 */
     static final long TOP_SHOW_MAX_AGE_MS = 5 * 60_000;
-    /** 等待畫面明細與 AVDMEM01 的 top 最多幾筆（同一個 App 合併後；tv-memory-panel-detail）。 */
-    static final int TOP_COUNT = 8;
+    /** 等待畫面明細與 AVDMEM01 的 top 最多幾筆（同一個 App 合併後；3 欄 × 4 列，tv-memory-panel-wide）。 */
+    static final int TOP_COUNT = 12;
     /** 解析 dumpsys 時最多保留幾個程序（合併前）。 */
     static final int PARSE_MAX_PROCESSES = 200;
     static final int OVERLAY_TOP_COUNT = 2;
@@ -501,15 +501,33 @@ final class MemLogic {
         }
     }
 
-    /** 「可用 687 MB／共 1831 MB」；還沒有資料時「可用 —」。 */
+    /** 「可用 724 MB（40%）／共 1831 MB」（可用 ÷ 總量）；還沒有資料時「可用 —」。 */
     static String panelAvailLine(int availMb, int totalMb) {
         if (availMb < 0) return "可用 —";
-        return "可用 " + availMb + " MB" + (totalMb > 0 ? "／共 " + totalMb + " MB" : "");
+        if (totalMb <= 0) return "可用 " + availMb + " MB";
+        return "可用 " + availMb + " MB（" + roundPercent(availMb, totalMb) + "%）／共 " + totalMb + " MB";
     }
 
-    /** 「交換區 136／199 MB」；沒有交換區時「交換區 無」。 */
+    /** 「交換區 95／199 MB（48%）」（已用 ÷ 交換區總量）；沒有交換區時「交換區 無」。 */
     static String panelSwapLine(int usedMb, int totalMb) {
-        return totalMb <= 0 ? "交換區 無" : "交換區 " + usedMb + "／" + totalMb + " MB";
+        if (totalMb <= 0) return "交換區 無";
+        return "交換區 " + usedMb + "／" + totalMb + " MB（" + roundPercent(usedMb, totalMb) + "%）";
+    }
+
+    /** part ÷ whole × 100 四捨五入到整數，限制在 0～100；whole 須大於 0。 */
+    static int roundPercent(long part, long whole) {
+        long p = Math.round(Math.max(0, part) * 100.0 / whole);
+        return (int) Math.min(100, p);
+    }
+
+    /**
+     * 明細的百分比：佔電視總記憶體（MemTotal）的比例，四捨五入到整數；小於 1%（含 0 MB）顯示「<1%」
+     * 而不是「0%」；總量未知時空字串（tv-memory-panel-wide D2）。
+     */
+    static String panelPercent(int mb, int totalMb) {
+        if (totalMb <= 0 || mb < 0) return "";
+        if (mb * 100L < totalMb) return "<1%";
+        return roundPercent(mb, totalMb) + "%";
     }
 
     /** 明細右側的數字「144 MB」（名稱與數字分開排版，數字靠右；tv-memory-panel-detail D1）。 */
