@@ -577,7 +577,8 @@ public class MemLogicTest {
                 + "\"top\":[[\"com.hgtv.star\",118],[\"com.netflix.ninja\",115]],\"topAge\":12,\"topStatus\":\"ok\","
                 + "\"topSource\":\"oom\","
                 + "\"poll\":5,\"overlay\":true,\"dump\":true,\"ts\":1734564390,"
-                + "\"history\":[[1734564300,430],[1734564360,425]]}", json);
+                + "\"history\":[[1734564300,430],[1734564360,425]],"
+                + "\"autoClean\":{\"enabled\":true,\"lastRunTs\":-1,\"lastKilled\":[],\"lastGainMB\":0}}", json);
         assertFalse(json.contains("\n"));
     }
 
@@ -586,7 +587,20 @@ public class MemLogicTest {
         String json = MemLogic.toJson(new MemLogic.Status(), new MemHistory(5), 0);
         assertEquals("{\"avail\":-1,\"total\":-1,\"swapTotal\":0,\"swapUsed\":0,\"state\":\"unknown\","
                 + "\"lowMemory\":false,\"threshold\":-1,\"top\":[],\"topAge\":-1,\"topStatus\":\"notRun\",\"topSource\":null,"
-                + "\"poll\":0,\"overlay\":false,\"dump\":false,\"ts\":0,\"history\":[]}", json);
+                + "\"poll\":0,\"overlay\":false,\"dump\":false,\"ts\":0,\"history\":[],"
+                + "\"autoClean\":{\"enabled\":true,\"lastRunTs\":-1,\"lastKilled\":[],\"lastGainMB\":0}}", json);
+    }
+
+    @Test
+    public void jsonIncludesLastAutoClean() {
+        MemLogic.Status s = new MemLogic.Status();
+        s.autoCleanEnabled = false;
+        s.autoCleanLastRunTs = 1_797_923_250L;
+        s.autoCleanLastKilled = new String[]{"com.example.a", "com.example.b"};
+        s.autoCleanLastGainMb = 312;
+        String json = MemLogic.toJson(s, new MemHistory(5), 0);
+        assertTrue(json.endsWith(",\"history\":[],\"autoClean\":{\"enabled\":false,\"lastRunTs\":1797923250,"
+                + "\"lastKilled\":[\"com.example.a\",\"com.example.b\"],\"lastGainMB\":312}}"));
     }
 
     @Test
@@ -609,6 +623,13 @@ public class MemLogicTest {
             s.topNames[i] = "com.example.very.long.package.name.number" + i + ".with.extra.segments.for.width";
             s.topMb[i] = 1234 - i;
         }
+        // 自動清理最多 3 個套件（tv-auto-clean D4）
+        s.autoCleanLastRunTs = base / 1000;
+        s.autoCleanLastKilled = new String[CleanLogic.MAX_KILL_PER_RUN];
+        for (int i = 0; i < CleanLogic.MAX_KILL_PER_RUN; i++) {
+            s.autoCleanLastKilled[i] = "com.example.very.long.package.name.killed" + i + ".with.extra.segments.for.width";
+        }
+        s.autoCleanLastGainMb = -1234;
         String json = MemLogic.toJson(s, h, base + (MemLogic.HISTORY_CAPACITY - 1) * 60_000L);
         assertTrue(json.length() < CamStream.MAX_HELLO);
     }

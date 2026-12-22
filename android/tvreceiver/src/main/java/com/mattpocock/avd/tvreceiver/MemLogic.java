@@ -546,6 +546,11 @@ final class MemLogic {
         boolean overlay;
         boolean dump;
         long tsSec;
+        /** 自動清理（tv-auto-clean D4）：總開關、上次時間（Unix 秒，沒有為 -1）、殺掉的套件、可用增加 MB。 */
+        boolean autoCleanEnabled = true;
+        long autoCleanLastRunTs = -1;
+        String[] autoCleanLastKilled = new String[0];
+        int autoCleanLastGainMb;
     }
 
     static String toJson(Status s, MemHistory history, long nowWallMs) {
@@ -581,6 +586,15 @@ final class MemLogic {
         } else {
             sb.append("[]");
         }
+        // 新欄位放最後，既有欄位的順序與格式不變
+        sb.append(",\"autoClean\":{\"enabled\":").append(s.autoCleanEnabled)
+                .append(",\"lastRunTs\":").append(s.autoCleanLastRunTs)
+                .append(",\"lastKilled\":[");
+        for (int i = 0; i < s.autoCleanLastKilled.length; i++) {
+            if (i > 0) sb.append(',');
+            appendString(sb, s.autoCleanLastKilled[i]);
+        }
+        sb.append("],\"lastGainMB\":").append(s.autoCleanLastGainMb).append('}');
         return sb.append('}').toString();
     }
 

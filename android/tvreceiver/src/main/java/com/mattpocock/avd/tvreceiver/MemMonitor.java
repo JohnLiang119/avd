@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.TrafficStats;
 import android.os.Build;
@@ -22,15 +23,18 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.Set;
 import java.util.TimeZone;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 電視記憶體監控（OpenSpec tv-memory-monitor），在 {@link ReceiverService} 的程序內執行，不新增服務或程序。
  *
  * 一條低優先權執行緒「avd-mem」每 5 秒（串流中 10 秒、螢幕關閉或螢幕保護 30 秒）讀 /proc/meminfo，
- * 依遲滯規則分級、寫入每分鐘一筆的環狀紀錄，並更新右上角浮窗（只顯示顏色）。第一版只監控，不關閉任何 App。
+ * 依遲滯規則分級、寫入每分鐘一筆的環狀紀錄，並更新右上角浮窗（只顯示顏色）。
  *
  * 前幾名（dumpsys）只在有人要看時查（tv-memory-overlay-dot D2）：
  * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）每次取樣後把明細推給畫面，綠色時也查；
@@ -38,12 +42,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * 浮窗的網路速度（tv-overlay-net-speed D2）與時間（tv-overlay-clock D2）也在同一條 avd-mem 執行緒每 1 秒取樣，
  * 只在浮窗已顯示、螢幕亮著、不在螢幕保護程式時進行（串流中照常）。
+ *
+ * 紅燈連續 30 秒且螢幕亮著、沒有串流時自動清理背景 App（tv-auto-clean）：判斷在每次取樣，
+ * 清理在一次性執行緒 avd-mem-clean（{@link AutoCleaner}），兩輪至少間隔 120 秒。
+ * 總開關以 adb 廣播 {@link #ACTION_AUTO_CLEAN} 切換（只接受有 DUMP 權限的發送者）。
  */
 final class MemMonitor {
 
     private static final String TAG = ReceiverService.TAG;
 
     private static final String PERMISSION_DUMP = "android.permission.DUMP";
+
+    /** adb：am broadcast -a com.mattpocock.avd.tvreceiver.AUTO_CLEAN --ez enabled false（tv-auto-clean D5）。 */
+    static final String ACTION_AUTO_CLEAN = "com.mattpocock.avd.tvreceiver.AUTO_CLEAN";
+    private static final String CLEAN_PREFS = "auto_clean";
+    private static final String KEY_CLEAN_ENABLED = "auto_clean_enabled";
+    private static final String KEY_PROTECTED_EXTRA = "protected_extra";
 
     /** 等待畫面記憶體區塊的一份資料（不可變，tv-memory-panel D2）。 */
     static final class Panel {
@@ -62,9 +76,11 @@ final class MemMonitor {
         final int topState;
         /** 這次取樣的時間（System.currentTimeMillis）。 */
         final long sampledAtMs;
+        /** 「上次自動清理：HH:mm 殺 N 個，+XXM」；還沒清理過為空字串（tv-auto-clean D4）。 */
+        final String cleanLine;
 
         Panel(int availMb, int totalMb, int swapUsedMb, int swapTotalMb, int level, String[] topLabels, int[] topMb,
-              int topState, long sampledAtMs) {
+              int topState, long sampledAtMs, String cleanLine) {
             this.availMb = availMb;
             this.totalMb = totalMb;
             this.swapUsedMb = swapUsedMb;
@@ -74,6 +90,7 @@ final class MemMonitor {
             this.topMb = topMb;
             this.topState = topState;
             this.sampledAtMs = sampledAtMs;
+            this.cleanLine = cleanLine;
         }
     }
 
@@ -115,6 +132,7 @@ final class MemMonitor {
     private HandlerThread thread;
     private volatile Handler handler;
     private BroadcastReceiver screenReceiver;
+    private BroadcastReceiver cleanReceiver;
     private volatile boolean running;
     private volatile boolean screenOff;
     private volatile boolean dreaming;
@@ -178,6 +196,16 @@ final class MemMonitor {
     private volatile PanelListener panelListener;
     private volatile long sampledAtMs;
 
+    // ---- 自動清理（tv-auto-clean）----
+    /** 紅燈開始的時間（elapsedRealtime）；不是紅燈為 -1。只在監控執行緒使用。 */
+    private long redSinceMs = -1;
+    /** 上次的判斷結果，略過原因只在改變時記 log。只在監控執行緒使用。 */
+    private int lastCleanDecision = CleanLogic.NOT_RED;
+    private final AtomicBoolean cleanRunning = new AtomicBoolean();
+    /** 上一輪開始的時間（elapsedRealtime）；從未執行為 -1。 */
+    private volatile long lastCleanStartMs = -1;
+    private volatile CleanLogic.Outcome lastClean;
+
     /** 在主執行緒建立（浮窗的 View 在這裡建立）。 */
     MemMonitor(Context context) {
         this.context = context;
@@ -218,9 +246,13 @@ final class MemMonitor {
             screenReceiver = null;
             Log.w(TAG, "無法監聽螢幕狀態，固定以一般間隔取樣：" + e);
         }
+        registerCleanReceiver(h);
         lastShiftMs = SystemClock.elapsedRealtime();
         h.post(tick);
         Log.i(TAG, "記憶體監控啟動（綠 ≥ " + MemLogic.YELLOW_BELOW_MB + "M、紅 < " + MemLogic.RED_BELOW_MB + "M）");
+        h.post(() -> Log.i(TAG, "自動清理：總開關" + (autoCleanEnabled() ? "開" : "關") + "（紅燈 ≥ "
+                + CleanLogic.RED_HOLD_MS / 1000 + " 秒、冷卻 " + CleanLogic.CLEAN_COOLDOWN_MS / 1000 + " 秒、每輪最多 "
+                + CleanLogic.MAX_KILL_PER_RUN + " 個，額外保護 " + protectedExtras().size() + " 個）"));
     }
 
     /** 在主執行緒呼叫（Service.onDestroy）。 */
@@ -233,6 +265,13 @@ final class MemMonitor {
             } catch (Exception ignored) {
             }
             screenReceiver = null;
+        }
+        if (cleanReceiver != null) {
+            try {
+                context.unregisterReceiver(cleanReceiver);
+            } catch (Exception ignored) {
+            }
+            cleanReceiver = null;
         }
         Handler h = handler;
         if (h != null) {
@@ -290,7 +329,13 @@ final class MemMonitor {
         } else {
             state = Panel.TOP_PENDING;
         }
-        final Panel p = new Panel(avail, total, swapUsed, swapTotal, lvl, names, mb, state, sampledAtMs);
+        CleanLogic.Outcome c = lastClean;
+        String cleanLine = "";
+        if (c != null) {
+            cleanLine = CleanLogic.panelLine(c.wallMs, TimeZone.getDefault().getOffset(c.wallMs), c.killed.length,
+                    c.gainMb);
+        }
+        final Panel p = new Panel(avail, total, swapUsed, swapTotal, lvl, names, mb, state, sampledAtMs, cleanLine);
         main.post(() -> {
             if (panelListener == l) l.onMemPanel(p);
         });
@@ -387,6 +432,12 @@ final class MemMonitor {
         maybeQueryTop(now, streaming, off);
         updateOverlay(now, lvl, off);
         pushPanel();
+        if (lvl == MemLogic.RED) {
+            if (redSinceMs < 0) redSinceMs = now;
+        } else {
+            redSinceMs = -1;
+        }
+        maybeAutoClean(now, streaming);
     }
 
     /** 常駐開著 /proc/meminfo，每次 seek(0) 讀進固定緩衝區；失敗才關檔重開。回傳讀到的位元組數。 */
@@ -805,6 +856,151 @@ final class MemMonitor {
         Log.i(TAG, "查 App 名稱載入 " + n + " 個資源表，已釋放（" + (SystemClock.elapsedRealtime() - t0) + " ms）");
     }
 
+    // ---- 自動清理（tv-auto-clean）----
+
+    /**
+     * 每次取樣後（監控執行緒）：紅燈未滿 30 秒時不讀設定、不做事；滿 30 秒後依序檢查總開關、螢幕、串流、
+     * 冷卻（CleanLogic.decide）。略過原因在同一段紅燈內只在改變時記一次。
+     */
+    private void maybeAutoClean(long now, boolean streaming) {
+        final long redFor = redSinceMs < 0 ? -1 : now - redSinceMs;
+        if (redFor < CleanLogic.RED_HOLD_MS) {
+            lastCleanDecision = redFor < 0 ? CleanLogic.NOT_RED : CleanLogic.HOLDING;
+            return;
+        }
+        long last = lastCleanStartMs;
+        int d = CleanLogic.decide(redFor, autoCleanEnabled(), screenOff, dreaming, streaming,
+                last < 0 ? Long.MAX_VALUE : now - last, cleanRunning.get());
+        String skip = CleanLogic.skipText(d);
+        if (skip != null && d != lastCleanDecision) Log.i(TAG, CleanLogic.prefix(redFor) + skip);
+        lastCleanDecision = d;
+        if (d != CleanLogic.RUN || !cleanRunning.compareAndSet(false, true)) return;
+        lastCleanStartMs = now; // 冷卻從開始算；資訊取不到而沒有清理也算一輪，不連續重試
+        final Set<String> extras = protectedExtras();
+        try {
+            new Thread(() -> runClean(redFor, extras), "avd-mem-clean").start();
+        } catch (Throwable t) {
+            cleanRunning.set(false);
+            Log.w(TAG, "無法啟動自動清理執行緒：" + t);
+        }
+    }
+
+    private final AutoCleaner.Host cleanHost = new AutoCleaner.Host() {
+        @Override
+        public String stopReason() {
+            if (!running) return "監控結束";
+            if (ReceiverService.current() != null) return "開始串流";
+            if (screenOff) return "螢幕關閉";
+            if (dreaming) return "螢幕保護程式啟動";
+            if (!autoCleanEnabled()) return "總開關關閉";
+            return null;
+        }
+
+        @Override
+        public Handler handler() {
+            return handler;
+        }
+    };
+
+    /** 只在 avd-mem-clean 執行；結束後立即重新取樣，浮窗與等待畫面馬上反映。 */
+    private void runClean(long redFor, Set<String> extras) {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            CleanLogic.Outcome o = new AutoCleaner(context, am, cleanHost).run(redFor, extras);
+            if (o != null) lastClean = o;
+        } catch (Throwable t) {
+            Log.w(TAG, CleanLogic.prefix(redFor) + "清理失敗：" + t);
+        } finally {
+            cleanRunning.set(false);
+            pollNow();
+        }
+    }
+
+    private SharedPreferences cleanPrefs() {
+        return context.getSharedPreferences(CLEAN_PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** 總開關（預設開）；讀不到設定時視為開。 */
+    private boolean autoCleanEnabled() {
+        try {
+            return cleanPrefs().getBoolean(KEY_CLEAN_ENABLED, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /** 使用者以 adb 加的保護前綴（複製一份，清理執行緒使用時不受之後的修改影響）。 */
+    private Set<String> protectedExtras() {
+        try {
+            Set<String> s = cleanPrefs().getStringSet(KEY_PROTECTED_EXTRA, null);
+            return s == null ? Collections.emptySet() : new TreeSet<>(s);
+        } catch (Exception e) {
+            return Collections.emptySet();
+        }
+    }
+
+    /**
+     * 以程式註冊（Android 8 起 manifest 收不到這類隱式廣播），只接受持有 DUMP 權限的發送者：
+     * adb shell 有、一般 App 沒有，其他 App 不能關掉自動清理或改保護清單。在監控執行緒收。
+     */
+    private void registerCleanReceiver(Handler h) {
+        cleanReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent intent) {
+                onCleanCommand(intent);
+            }
+        };
+        IntentFilter filter = new IntentFilter(ACTION_AUTO_CLEAN);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(cleanReceiver, filter, PERMISSION_DUMP, h, Context.RECEIVER_EXPORTED);
+            } else {
+                context.registerReceiver(cleanReceiver, filter, PERMISSION_DUMP, h);
+            }
+        } catch (Exception e) {
+            cleanReceiver = null;
+            Log.w(TAG, "無法註冊自動清理開關：" + e);
+        }
+    }
+
+    /**
+     * --ez enabled true|false：總開關；--esa protected_extra a,b（或 --es protected_extra "a,b"）：取代額外保護清單，
+     * 空字串清空。不帶參數只記目前狀態。
+     */
+    @SuppressWarnings("deprecation")
+    private void onCleanCommand(Intent intent) {
+        SharedPreferences prefs = cleanPrefs();
+        boolean before = prefs.getBoolean(KEY_CLEAN_ENABLED, true);
+        boolean after = before;
+        SharedPreferences.Editor edit = prefs.edit();
+        android.os.Bundle extras = intent.getExtras();
+        Object en = extras == null ? null : extras.get("enabled");
+        if (en instanceof Boolean) {
+            after = (Boolean) en;
+        } else if (en != null) {
+            String v = String.valueOf(en).trim();
+            after = !("false".equalsIgnoreCase(v) || "0".equals(v) || "off".equalsIgnoreCase(v));
+        }
+        if (after != before) edit.putBoolean(KEY_CLEAN_ENABLED, after);
+        Object extra = extras == null ? null : extras.get(KEY_PROTECTED_EXTRA);
+        if (extra != null) {
+            String[] items = extra instanceof String[] ? (String[]) extra : String.valueOf(extra).split(",");
+            Set<String> set = new TreeSet<>();
+            for (String item : items) {
+                if (item == null) continue;
+                String t = item.trim();
+                if (!t.isEmpty()) set.add(t);
+            }
+            edit.putStringSet(KEY_PROTECTED_EXTRA, set);
+        }
+        edit.apply();
+        Set<String> list = protectedExtras();
+        Log.i(TAG, "自動清理總開關：" + (before == after ? (after ? "開（未變）" : "關（未變）")
+                : (before ? "開" : "關") + " → " + (after ? "開" : "關"))
+                + "；額外保護 " + list.size() + " 個" + (list.isEmpty() ? "" : "：" + String.join("、", list))
+                + "（adb）");
+    }
+
     // ---- AVDMEM01 回應（交握執行緒呼叫）----
 
     String json() {
@@ -830,6 +1026,13 @@ final class MemMonitor {
         s.dump = hasDumpPermission();
         s.topStatus = s.dump ? topStatus : "noPermission";
         s.overlay = canDrawOverlays();
+        s.autoCleanEnabled = autoCleanEnabled();
+        CleanLogic.Outcome c = lastClean;
+        if (c != null) {
+            s.autoCleanLastRunTs = c.wallMs / 1000;
+            s.autoCleanLastKilled = c.killed;
+            s.autoCleanLastGainMb = c.gainMb;
+        }
         long wall = System.currentTimeMillis();
         s.tsSec = wall / 1000;
         return MemLogic.toJson(s, history, wall);
