@@ -20,8 +20,8 @@ import android.view.WindowManager;
  * 只在主執行緒使用。
  *
  * 全程只有一個 View、只 addView 一次。右邊是表示記憶體狀態的半透明圓點（綠點 12 dp；黃／紅大 20%、同圓心），
- * 左邊同一排是時間、連線名稱與網路速度「3:45  客廳5G  ↓ 1.2 MB/s  ↑ 0.3 MB/s」
- * （tv-overlay-clock、tv-overlay-net-name）。
+ * 左邊同一排是日期與時間、連線名稱與網路速度「2026/12/23 3:45  客廳5G  ↓ 1.2 MB/s  ↑ 0.3 MB/s」
+ * （tv-overlay-date、tv-overlay-clock、tv-overlay-net-name）。
  * 視窗大小建立時算好（含名稱的最大寬度）、之後不變，狀態、時間、名稱或速度改變只重畫；
  * 圓點在螢幕上的位置與只有圓點時相同。以軟體繪製（不初始化 RenderThread／EGL），不可聚焦、不攔截按鍵。
  */
@@ -119,7 +119,10 @@ final class MemOverlay {
         view.setLevel(level);
     }
 
-    /** 時間（「3:45」）、連線名稱（空字串不顯示）與網路速度的兩個數字（已格式化，例如 "1.2"、"12"、"0.0"）。 */
+    /**
+     * 日期與時間（「2026/12/23 3:45」）、連線名稱（空字串不顯示）與網路速度的兩個數字
+     * （已格式化，例如 "1.2"、"12"、"0.0"）。
+     */
     void showStatus(String clock, String name, String down, String up) {
         view.setStatus(clock, name, down, up);
     }
@@ -138,8 +141,8 @@ final class MemOverlay {
 
     /**
      * 自訂 View＋Canvas：固定大小，由右到左為圓點欄、8 dp、網速區塊（「  ↓ 」、下載數字欄、「 MB/s  ↑ 」、
-     * 上傳數字欄、「 MB/s」，位置固定）、連線名稱（靠右貼著網速，最寬 160 dp，過長以「…」截斷）、兩個空白、時間
-     * （靠右貼著名稱；沒有名稱時貼著網速）。數字在固定寬度的欄位裡靠右；只在內容改變時重畫（tv-overlay-net-name D2）。
+     * 上傳數字欄、「 MB/s」，位置固定）、連線名稱（靠右貼著網速，最寬 160 dp，過長以「…」截斷）、兩個空白、
+     * 日期與時間（靠右貼著名稱；沒有名稱時貼著網速；tv-overlay-date D2）。數字在固定寬度的欄位裡靠右；只在內容改變時重畫（tv-overlay-net-name D2）。
      */
     static final class OverlayView extends View {
 
@@ -200,14 +203,14 @@ final class MemOverlay {
             pad = stroke;
             numWidth = Math.max(text.measureText("99.9"),
                     Math.max(text.measureText(String.valueOf(NetSpeed.MAX_WHOLE)), text.measureText(NetSpeed.UNAVAILABLE)));
-            // 時間欄以四位數為準（字型的數字不等寬時取最寬的數字），時間靠右貼著網速
+            // 日期與時間欄以「8888/88/88 88:88」為準（字型的數字不等寬時取最寬的數字），靠右貼著名稱或網速
             float digit = 0;
             for (char ch = '0'; ch <= '9'; ch++) digit = Math.max(digit, text.measureText(String.valueOf(ch)));
-            clockWidth = 4 * digit + text.measureText(":");
+            clockWidth = 12 * digit + 2 * text.measureText("/") + text.measureText(" ") + text.measureText(":");
             nameMaxWidth = NAME_MAX_DP * density;
             nameGapWidth = text.measureText(NAME_GAP);
             speedLeft = pad + clockWidth + nameGapWidth + nameMaxWidth;
-            // 文字總寬即「12:59  （最長的名稱）  ↓ 99.9 MB/s  ↑ 99.9 MB/s」
+            // 文字總寬即「2026/12/31 12:59  （最長的名稱）  ↓ 99.9 MB/s  ↑ 99.9 MB/s」
             float speedWidth = text.measureText(DOWN_PREFIX) + numWidth + text.measureText(MIDDLE) + numWidth
                     + text.measureText(UNIT);
             float textWidth = clockWidth + nameGapWidth + nameMaxWidth + speedWidth;

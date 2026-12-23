@@ -159,6 +159,25 @@ final class MemLogic {
         return (hour == 0 ? 12 : hour) + (minute < 10 ? ":0" : ":") + minute;
     }
 
+    /**
+     * 浮窗時間左邊的西元日期「2026/12/23」（tv-overlay-date D1）：月、日補零。offsetMs 為時區位移
+     * （TimeZone.getOffset，含日光節約）。以 civil-from-days 整數演算法計算，不配置 Calendar
+     * （minSdk 21 沒有 java.time）。
+     */
+    static String overlayDate(long wallMs, long offsetMs) {
+        long days = Math.floorDiv(wallMs + offsetMs, 86_400_000L);
+        long z = days + 719_468; // 以 0000-03-01 為起點
+        long era = Math.floorDiv(z, 146_097);
+        long doe = z - era * 146_097; // [0, 146096]
+        long yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+        long doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+        long mp = (5 * doy + 2) / 153; // [0, 11]，3 月為 0
+        long day = doy - (153 * mp + 2) / 5 + 1;
+        long month = mp < 10 ? mp + 3 : mp - 9;
+        long year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+        return year + (month < 10 ? "/0" : "/") + month + (day < 10 ? "/0" : "/") + day;
+    }
+
     static int shiftDx(int index) {
         return SHIFTS[shiftSlot(index)][0];
     }

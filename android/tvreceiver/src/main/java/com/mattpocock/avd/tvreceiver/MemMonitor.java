@@ -45,8 +45,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）每次取樣後把明細推給畫面，綠色時也查；
  * 收到 AVDMEM01 且狀態黃／紅時查一次並等結果。浮窗不觸發查詢。不另開計時器，查詢在一次性執行緒 avd-mem-top。
  *
- * 浮窗的網路速度（tv-overlay-net-speed D2）、時間（tv-overlay-clock D2）也在同一條 avd-mem 執行緒每 1 秒取樣、
- * 連線名稱（tv-overlay-net-name D1）每 5 秒查一次，
+ * 浮窗的網路速度（tv-overlay-net-speed D2）、日期與時間（tv-overlay-date、tv-overlay-clock D2）
+ * 也在同一條 avd-mem 執行緒每 1 秒取樣、連線名稱（tv-overlay-net-name D1）每 5 秒查一次，
  * 只在浮窗已顯示、螢幕亮著、不在螢幕保護程式時進行（串流中照常）。
  *
  * 紅燈連續 30 秒且螢幕亮著、沒有串流時自動清理背景 App（tv-auto-clean）：判斷在每次取樣，
@@ -585,9 +585,10 @@ final class MemMonitor {
             d = NetSpeed.format(netSpeed.downMbps());
             u = NetSpeed.format(netSpeed.upMbps());
         }
-        // 時間（tv-overlay-clock）：沿用這個 1 秒取樣；每次讀預設時區，系統改時區後也正確
+        // 日期與時間（tv-overlay-date、tv-overlay-clock）：沿用這個 1 秒取樣；每次讀預設時區，系統改時區後也正確
         long wall = System.currentTimeMillis();
-        String c = MemLogic.overlayClock(wall, TimeZone.getDefault().getOffset(wall));
+        long offset = TimeZone.getDefault().getOffset(wall);
+        String c = MemLogic.overlayDate(wall, offset) + " " + MemLogic.overlayClock(wall, offset);
         if (--nameCountdown < 0) {
             nameCountdown = NAME_POLL_TICKS - 1;
             updateConnectionName();
