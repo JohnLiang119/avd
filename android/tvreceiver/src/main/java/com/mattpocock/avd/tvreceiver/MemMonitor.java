@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.NetworkInfo;
 import android.net.TrafficStats;
 import android.net.wifi.WifiInfo;
@@ -171,6 +172,23 @@ final class MemMonitor {
     private int nameCountdown;
     /** 目前的連線名稱；讀不到為空字串（不顯示）。 */
     private String netName = "";
+
+    /** 某個網路以 dumpsys wifi 查到的 SSID（不可變；ssid 可能為 null 表示查不到）。tv-overlay-wifi-ssid D2。 */
+    private static final class SsidCache {
+        final String key;
+        final String ssid;
+
+        SsidCache(String key, String ssid) {
+            this.key = key;
+            this.ssid = ssid;
+        }
+    }
+
+    /** avd-mem-ssid 寫入、監控執行緒讀取與清除。 */
+    private volatile SsidCache ssidCache;
+    private final AtomicBoolean ssidRunning = new AtomicBoolean();
+    private static final String PERMISSION_FINE_LOCATION = "android.permission.ACCESS_FINE_LOCATION";
+    private static final String PERMISSION_COARSE_LOCATION = "android.permission.ACCESS_COARSE_LOCATION";
     private final Runnable netTick = this::netTick;
 
     /** 主執行緒寫入。 */
@@ -587,28 +605,54 @@ final class MemMonitor {
     }
 
     /**
-     * 目前預設網路的名稱（tv-overlay-net-name D1）：Wi-Fi 先用 NetworkInfo.getExtraInfo()（Android 9 為 SSID，
-     * 不需定位權限），取不到再用 WifiInfo.getSSID()。只在名稱改變時記 log。
+     * 目前預設網路的名稱（tv-overlay-net-name D1、tv-overlay-wifi-ssid D1）。Wi-Fi 名稱依序取：
+     * NetworkInfo.getExtraInfo()、WifiManager（有定位權限時）、dumpsys wifi（有 DUMP 時，每個網路查一次）；
+     * 都取不到顯示「Wi-Fi」。只在名稱改變時記 log，含來源或取不到的原因。
      */
     @SuppressWarnings("deprecation")
     private void updateConnectionName() {
         String name;
         String type = "";
         String error = null;
-        boolean ssidMissing = false;
+        String source = null;
+        String missing = null;
         try {
             ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
             NetworkInfo ni = cm == null ? null : cm.getActiveNetworkInfo();
             if (ni == null || !ni.isConnected()) {
+                ssidCache = null;
                 name = NetSpeed.connectionName(false, -1, null, null);
             } else {
                 type = ni.getTypeName();
                 String extra = ni.getExtraInfo();
                 String ssid = null;
-                if (ni.getType() == ConnectivityManager.TYPE_WIFI && NetSpeed.cleanSsid(extra) == null) ssid = wifiSsid();
+                if (ni.getType() != ConnectivityManager.TYPE_WIFI) {
+                    ssidCache = null;
+                } else if (NetSpeed.cleanSsid(extra) != null) {
+                    source = "extraInfo";
+                } else {
+                    boolean location = hasPermission(PERMISSION_FINE_LOCATION) || hasPermission(PERMISSION_COARSE_LOCATION);
+                    if (location) {
+                        ssid = NetSpeed.cleanSsid(wifiSsid());
+                        if (ssid != null) source = "WifiManager";
+                    }
+                    boolean dump = hasDumpPermission();
+                    if (ssid == null && dump) {
+                        String key = networkKey(cm);
+                        SsidCache c = ssidCache;
+                        if (c == null || !c.key.equals(key)) {
+                            startSsidQuery(key); // 查完立刻再更新；在那之前名稱維持原狀，不先閃「Wi-Fi」
+                            return;
+                        }
+                        ssid = c.ssid;
+                        if (ssid != null) source = "dumpsys wifi";
+                    }
+                    if (ssid == null) {
+                        missing = (location ? "WifiManager 為 <unknown ssid>（定位是否開啟？）" : "沒有定位權限") + "、"
+                                + (dump ? "dumpsys wifi 沒有 SSID" : "沒有 DUMP 權限");
+                    }
+                }
                 name = NetSpeed.connectionName(true, ni.getType(), extra, ssid);
-                ssidMissing = ni.getType() == ConnectivityManager.TYPE_WIFI && NetSpeed.cleanSsid(extra) == null
-                        && NetSpeed.cleanSsid(ssid) == null;
             }
         } catch (RuntimeException e) {
             name = "";
@@ -618,13 +662,33 @@ final class MemMonitor {
         netName = name;
         if (error != null) {
             Log.w(TAG, "浮窗連線名稱讀不到，不顯示：" + error);
-        } else {
-            Log.i(TAG, "浮窗連線名稱：" + name + (type == null || type.isEmpty() ? "" : "（" + type + "）")
-                    + (ssidMissing ? "，取不到 Wi-Fi 名稱" : ""));
+            return;
+        }
+        StringBuilder log = new StringBuilder("浮窗連線名稱：").append(name);
+        if (type != null && !type.isEmpty()) {
+            log.append('（').append(type).append(source != null ? "，" + source : "").append('）');
+        }
+        if (missing != null) log.append("，取不到 Wi-Fi 名稱（").append(missing).append('）');
+        Log.i(TAG, log.toString());
+    }
+
+    /** 目前預設網路的識別（netId）；換網路（含切換 SSID）一定會變。API &lt; 23 以固定鍵代替，靠斷線清快取。 */
+    private static String networkKey(ConnectivityManager cm) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "legacy";
+        Network n = cm.getActiveNetwork();
+        return n == null ? "none" : n.toString();
+    }
+
+    private boolean hasPermission(String permission) {
+        try {
+            return context.checkPermission(permission, Process.myPid(), Process.myUid())
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Exception e) {
+            return false;
         }
     }
 
-    /** WifiInfo 的 SSID（Android 9 沒有定位權限或定位關閉時為 &lt;unknown ssid&gt;）；失敗回傳 null。 */
+    /** WifiInfo 的 SSID（沒有定位權限或定位關閉時為 &lt;unknown ssid&gt;）；失敗回傳 null。 */
     @SuppressWarnings("deprecation")
     private String wifiSsid() {
         try {
@@ -633,6 +697,57 @@ final class MemMonitor {
             return info == null ? null : info.getSSID();
         } catch (RuntimeException e) {
             return null;
+        }
+    }
+
+    /** 監控執行緒：同時只有一個查詢；查完（不論成敗）存入快取，並讓下一次網路取樣立刻更新名稱。 */
+    private void startSsidQuery(String key) {
+        if (!ssidRunning.compareAndSet(false, true)) return;
+        try {
+            new Thread(() -> querySsid(key), "avd-mem-ssid").start();
+        } catch (Throwable t) {
+            ssidRunning.set(false);
+            ssidCache = new SsidCache(key, null); // 同一個網路不再重試
+            Log.w(TAG, "無法啟動 dumpsys wifi 執行緒：" + t);
+        }
+    }
+
+    private void querySsid(String key) {
+        String ssid = null;
+        long t0 = SystemClock.elapsedRealtime();
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            ssid = runDumpsysWifi();
+        } catch (Exception e) {
+            Log.w(TAG, "dumpsys wifi 失敗：" + e);
+        } finally {
+            ssidCache = new SsidCache(key, ssid);
+            ssidRunning.set(false);
+            Log.i(TAG, "dumpsys wifi 查 Wi-Fi 名稱：" + (ssid != null ? ssid : "沒有 SSID") + "（"
+                    + (SystemClock.elapsedRealtime() - t0) + " ms）");
+            Handler h = handler;
+            if (h != null) h.post(() -> nameCountdown = 0);
+        }
+    }
+
+    /** 執行 dumpsys wifi，讀到 mWifiInfo 那行就結束程序；超過 TOP_TIMEOUT_MS 強制結束。只在 avd-mem-ssid 呼叫。 */
+    private String runDumpsysWifi() throws IOException {
+        java.lang.Process p = new ProcessBuilder("/system/bin/dumpsys", "wifi").redirectErrorStream(true).start();
+        Runnable killer = p::destroy;
+        Handler h = handler;
+        if (h != null) h.postDelayed(killer, MemLogic.TOP_TIMEOUT_MS);
+        try {
+            p.getOutputStream().close();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                return NetSpeed.parseDumpsysWifiSsid(r);
+            }
+        } finally {
+            if (h != null) h.removeCallbacks(killer);
+            p.destroy();
+            try {
+                p.waitFor();
+            } catch (InterruptedException ignored) {
+            }
         }
     }
 

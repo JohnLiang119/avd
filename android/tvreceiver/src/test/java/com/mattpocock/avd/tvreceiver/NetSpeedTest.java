@@ -6,6 +6,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 
 import org.junit.Test;
@@ -158,5 +161,39 @@ public class NetSpeedTest {
         assertEquals("VPN", NetSpeed.connectionName(true, NetSpeed.TYPE_VPN, null, null));
         assertEquals("網路", NetSpeed.connectionName(true, NetSpeed.TYPE_BLUETOOTH, null, null));
         assertEquals("網路", NetSpeed.connectionName(true, 13, null, null)); // TYPE_WIFI_P2P
+    }
+
+    // ---- dumpsys wifi（tv-overlay-wifi-ssid）----
+
+    private static String ssidFromDump(String dump) throws IOException {
+        return NetSpeed.parseDumpsysWifiSsid(new BufferedReader(new StringReader(dump)));
+    }
+
+    @Test
+    public void parseDumpsysWifiSsidFromMWifiInfo() throws IOException {
+        String dump = "Wi-Fi is enabled\n"
+                + "Verbose logging is off\n"
+                + "WifiStateMachine:\n"
+                + " total records=3\n"
+                + " rec[0]: time=12-23 21:00:00.000 processed=ConnectModeState what=CMD_RSSI_POLL SSID: other\n"
+                + "mLinkProperties {InterfaceName: wlan0 LinkAddresses: [192.168.1.20/24]}\n"
+                + "mWifiInfo SSID: F8, BSSID: aa:bb:cc:dd:ee:ff, MAC: 02:00:00:00:00:00, Supplicant state: COMPLETED,"
+                + " RSSI: -48, Link speed: 433Mbps, Frequency: 5745MHz, Net ID: 0, Metered hint: false, score: 60\n"
+                + "mNetworkInfo [type: WIFI[], state: CONNECTED/CONNECTED, reason: (unspecified), extra: (none)]\n"
+                + "mWifiInfo SSID: later, BSSID: x\n";
+        assertEquals("F8", ssidFromDump(dump));
+    }
+
+    @Test
+    public void parseDumpsysWifiSsidVariants() throws IOException {
+        // 新版加引號；SSID 含空白與中文
+        assertEquals("客廳 5G", ssidFromDump("  mWifiInfo SSID: \"客廳 5G\", BSSID: aa:bb, MAC: x\n"));
+        // 沒有 BSSID 欄位時取到下一個逗號
+        assertEquals("F8", ssidFromDump("mWifiInfo SSID: F8, Supplicant state: COMPLETED\n"));
+        assertNull(ssidFromDump("mWifiInfo SSID: <unknown ssid>, BSSID: <none>, Supplicant state: DISCONNECTED\n"));
+        assertNull(ssidFromDump("Wi-Fi is enabled\nmNetworkInfo [type: WIFI[]]\n"));
+        assertNull(ssidFromDump("Permission Denial: can't dump WifiService from pid=1, uid=10090\n"
+                + "mWifiInfo SSID: F8, BSSID: x\n"));
+        assertNull(ssidFromDump("Can't find service: wifi\n"));
     }
 }

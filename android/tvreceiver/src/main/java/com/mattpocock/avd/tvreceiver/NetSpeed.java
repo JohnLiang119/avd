@@ -1,5 +1,8 @@
 package com.mattpocock.avd.tvreceiver;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+
 /**
  * 浮窗的網路下載、上傳速度（OpenSpec tv-overlay-net-speed D1）：速度計算、平滑、格式、/proc/net/dev 解析；
  * 以及連線名稱的整理（tv-overlay-net-name D1）。
@@ -212,5 +215,30 @@ final class NetSpeed {
                 return type == TYPE_MOBILE || type >= 2 && type <= 5 || type >= 10 && type <= 12 || type == 14
                         || type == 15 ? NAME_MOBILE : NAME_OTHER;
         }
+    }
+
+    /** dumpsys wifi 最多讀幾行（mWifiInfo 在狀態機紀錄之後，可能有數千行）。 */
+    static final int DUMP_WIFI_MAX_LINES = 50_000;
+
+    /**
+     * 讀 dumpsys wifi，取第一個「mWifiInfo SSID: F8, BSSID: …, Supplicant state: COMPLETED, …」的 SSID
+     * （tv-overlay-wifi-ssid D2）。Android 9 不加引號，新版可能加引號，都交給 {@link #cleanSsid}。
+     * 讀到該行就回傳（呼叫端隨即結束 dumpsys）；權限不足、找不到或為 &lt;unknown ssid&gt; 回傳 null。
+     */
+    static String parseDumpsysWifiSsid(BufferedReader reader) throws IOException {
+        String line;
+        int lines = 0;
+        while ((line = reader.readLine()) != null && lines++ < DUMP_WIFI_MAX_LINES) {
+            if (line.contains("Permission Denial") || line.contains("Can't find service")) return null;
+            String t = line.trim();
+            if (!t.startsWith("mWifiInfo ")) continue;
+            int start = t.indexOf("SSID: "); // 第一個是 SSID，不是後面的 BSSID
+            if (start < 0) return null;
+            start += 6;
+            int end = t.indexOf(", BSSID:", start);
+            if (end < 0) end = t.indexOf(',', start);
+            return cleanSsid(end < 0 ? t.substring(start) : t.substring(start, end));
+        }
+        return null;
     }
 }

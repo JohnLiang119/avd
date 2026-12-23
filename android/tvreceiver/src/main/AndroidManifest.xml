@@ -9,6 +9,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 浮窗連線名稱（OpenSpec tv-overlay-net-name）：Wi-Fi 名稱的備援讀法，一般權限、安裝即授予 -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Wi-Fi 名稱的備援讀法（OpenSpec tv-overlay-wifi-ssid D3）：執行期權限，以 adb shell pm grant 授權，
+         另需系統「定位」開啟。Android 10 起需 FINE；浮窗在背景服務讀取，Android 10 起還需 BACKGROUND。
+         有 DUMP 時改讀 dumpsys wifi，三者都不需要。 -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
