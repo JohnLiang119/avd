@@ -3,6 +3,7 @@ package com.mattpocock.avd.tvreceiver;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -127,5 +128,35 @@ public class NetSpeedTest {
         long[] out = new long[2];
         assertTrue(NetSpeed.parseNetDev(b, b.length, out));
         assertArrayEquals(new long[]{1000, 200}, out);
+    }
+
+    // ---- 連線名稱（tv-overlay-net-name）----
+
+    @Test
+    public void cleanSsidStripsQuotesAndRejectsUnknown() {
+        assertEquals("客廳5G", NetSpeed.cleanSsid("\"客廳5G\""));
+        assertEquals("Home WiFi", NetSpeed.cleanSsid("  \"Home WiFi\" "));
+        assertEquals("0x4142ff", NetSpeed.cleanSsid("0x4142ff")); // 非 UTF-8 的 SSID 以十六進位表示，原樣顯示
+        assertEquals("\"", NetSpeed.cleanSsid("\"")); // 只有一個引號不是成對的
+        assertNull(NetSpeed.cleanSsid(null));
+        assertNull(NetSpeed.cleanSsid(""));
+        assertNull(NetSpeed.cleanSsid("\"\""));
+        assertNull(NetSpeed.cleanSsid("<unknown ssid>"));
+        assertNull(NetSpeed.cleanSsid("0x"));
+    }
+
+    @Test
+    public void connectionNameByType() {
+        assertEquals("未連線", NetSpeed.connectionName(false, NetSpeed.TYPE_WIFI, "\"客廳5G\"", null));
+        assertEquals("客廳5G", NetSpeed.connectionName(true, NetSpeed.TYPE_WIFI, "\"客廳5G\"", null));
+        // extraInfo 取不到時用 WifiInfo 的 SSID，都取不到顯示 Wi-Fi
+        assertEquals("書房", NetSpeed.connectionName(true, NetSpeed.TYPE_WIFI, null, "\"書房\""));
+        assertEquals("Wi-Fi", NetSpeed.connectionName(true, NetSpeed.TYPE_WIFI, "<unknown ssid>", "<unknown ssid>"));
+        assertEquals("有線網路", NetSpeed.connectionName(true, NetSpeed.TYPE_ETHERNET, null, null));
+        assertEquals("行動網路", NetSpeed.connectionName(true, NetSpeed.TYPE_MOBILE, "internet", null));
+        assertEquals("行動網路", NetSpeed.connectionName(true, 5, null, null)); // TYPE_MOBILE_HIPRI
+        assertEquals("VPN", NetSpeed.connectionName(true, NetSpeed.TYPE_VPN, null, null));
+        assertEquals("網路", NetSpeed.connectionName(true, NetSpeed.TYPE_BLUETOOTH, null, null));
+        assertEquals("網路", NetSpeed.connectionName(true, 13, null, null)); // TYPE_WIFI_P2P
     }
 }

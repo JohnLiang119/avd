@@ -1,7 +1,8 @@
 package com.mattpocock.avd.tvreceiver;
 
 /**
- * 浮窗的網路下載、上傳速度（OpenSpec tv-overlay-net-speed D1）：速度計算、平滑、格式、/proc/net/dev 解析。
+ * 浮窗的網路下載、上傳速度（OpenSpec tv-overlay-net-speed D1）：速度計算、平滑、格式、/proc/net/dev 解析；
+ * 以及連線名稱的整理（tv-overlay-net-name D1）。
  * 不引用 android.*，以 JUnit 測試；讀取計數器與計時在 {@link MemMonitor}。只在監控執行緒使用。
  */
 final class NetSpeed {
@@ -154,5 +155,62 @@ final class NetSpeed {
         while (a < b && buf[a] == ' ') a++;
         while (b > a && buf[b - 1] == ' ') b--;
         return b - a == 2 && buf[a] == 'l' && buf[a + 1] == 'o';
+    }
+
+    // ---- 連線名稱（tv-overlay-net-name D1）----
+
+    /** 與 ConnectivityManager.TYPE_* 相同的數值（此類不引用 android.*）。 */
+    static final int TYPE_MOBILE = 0;
+    static final int TYPE_WIFI = 1;
+    static final int TYPE_WIMAX = 6;
+    static final int TYPE_BLUETOOTH = 7;
+    static final int TYPE_ETHERNET = 9;
+    static final int TYPE_VPN = 17;
+
+    static final String NAME_DISCONNECTED = "未連線";
+    static final String NAME_WIFI = "Wi-Fi";
+    static final String NAME_ETHERNET = "有線網路";
+    static final String NAME_MOBILE = "行動網路";
+    static final String NAME_VPN = "VPN";
+    static final String NAME_OTHER = "網路";
+
+    /**
+     * SSID 整理：去掉前後空白與成對的引號；null、空字串、「&lt;unknown ssid&gt;」、「0x」（隱藏網路）回傳 null。
+     * 沒有引號的（非 UTF-8 的 SSID 會是十六進位）原樣回傳。
+     */
+    static String cleanSsid(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
+            s = s.substring(1, s.length() - 1);
+        }
+        if (s.isEmpty() || "<unknown ssid>".equalsIgnoreCase(s) || "0x".equalsIgnoreCase(s)) return null;
+        return s;
+    }
+
+    /**
+     * 浮窗顯示的連線名稱：沒有連線「未連線」；Wi-Fi 依序用 extraInfo（Android 9 為 SSID）、WifiInfo 的 SSID，
+     * 都取不到為「Wi-Fi」；有線「有線網路」；行動網路「行動網路」；VPN「VPN」；其他「網路」。
+     */
+    static String connectionName(boolean connected, int type, String extraInfo, String wifiSsid) {
+        if (!connected) return NAME_DISCONNECTED;
+        switch (type) {
+            case TYPE_WIFI: {
+                String ssid = cleanSsid(extraInfo);
+                if (ssid == null) ssid = cleanSsid(wifiSsid);
+                return ssid != null ? ssid : NAME_WIFI;
+            }
+            case TYPE_ETHERNET:
+                return NAME_ETHERNET;
+            case TYPE_VPN:
+                return NAME_VPN;
+            case TYPE_BLUETOOTH:
+            case TYPE_WIMAX:
+                return NAME_OTHER;
+            default:
+                // TYPE_MOBILE 與 MMS／SUPL／DUN／HIPRI（2～5）、FOTA／IMS／CBS（10～12）、IA／EMERGENCY（14、15）
+                return type == TYPE_MOBILE || type >= 2 && type <= 5 || type >= 10 && type <= 12 || type == 14
+                        || type == 15 ? NAME_MOBILE : NAME_OTHER;
+        }
     }
 }

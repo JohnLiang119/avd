@@ -7,7 +7,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.TrafficStats;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -40,7 +44,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 等待畫面可見時（{@link #setPanelListener}，tv-memory-panel）每次取樣後把明細推給畫面，綠色時也查；
  * 收到 AVDMEM01 且狀態黃／紅時查一次並等結果。浮窗不觸發查詢。不另開計時器，查詢在一次性執行緒 avd-mem-top。
  *
- * 浮窗的網路速度（tv-overlay-net-speed D2）與時間（tv-overlay-clock D2）也在同一條 avd-mem 執行緒每 1 秒取樣，
+ * 浮窗的網路速度（tv-overlay-net-speed D2）、時間（tv-overlay-clock D2）也在同一條 avd-mem 執行緒每 1 秒取樣、
+ * 連線名稱（tv-overlay-net-name D1）每 5 秒查一次，
  * 只在浮窗已顯示、螢幕亮著、不在螢幕保護程式時進行（串流中照常）。
  *
  * 紅燈連續 30 秒且螢幕亮著、沒有串流時自動清理背景 App（tv-auto-clean）：判斷在每次取樣，
@@ -159,6 +164,13 @@ final class MemMonitor {
     private String shownDown;
     private String shownUp;
     private String shownClock;
+    private String shownName;
+    // ---- 連線名稱（只在監控執行緒使用；tv-overlay-net-name D1）----
+    /** 每幾次網路取樣（1 秒）查一次連線名稱。 */
+    private static final int NAME_POLL_TICKS = 5;
+    private int nameCountdown;
+    /** 目前的連線名稱；讀不到為空字串（不顯示）。 */
+    private String netName = "";
     private final Runnable netTick = this::netTick;
 
     /** 主執行緒寫入。 */
@@ -523,6 +535,8 @@ final class MemMonitor {
             shownDown = null; // 重新開始時一定送一次（先顯示 0.0）
             shownUp = null;
             shownClock = null;
+            shownName = null;
+            nameCountdown = 0; // 開始時立即查連線名稱
             Log.i(TAG, "網路速度取樣開始（每 " + NetSpeed.POLL_MS / 1000 + " 秒）");
             if (h != null) h.post(netTick);
         } else {
@@ -556,14 +570,70 @@ final class MemMonitor {
         // 時間（tv-overlay-clock）：沿用這個 1 秒取樣；每次讀預設時區，系統改時區後也正確
         long wall = System.currentTimeMillis();
         String c = MemLogic.overlayClock(wall, TimeZone.getDefault().getOffset(wall));
-        if (!d.equals(shownDown) || !u.equals(shownUp) || !c.equals(shownClock)) {
+        if (--nameCountdown < 0) {
+            nameCountdown = NAME_POLL_TICKS - 1;
+            updateConnectionName();
+        }
+        String n = netName;
+        if (!d.equals(shownDown) || !u.equals(shownUp) || !c.equals(shownClock) || !n.equals(shownName)) {
             shownDown = d;
             shownUp = u;
             shownClock = c;
-            main.post(() -> overlay.showStatus(c, d, u));
+            shownName = n;
+            main.post(() -> overlay.showStatus(c, n, d, u));
         }
         Handler h = handler;
         if (h != null && netActive) h.postDelayed(netTick, NetSpeed.POLL_MS);
+    }
+
+    /**
+     * 目前預設網路的名稱（tv-overlay-net-name D1）：Wi-Fi 先用 NetworkInfo.getExtraInfo()（Android 9 為 SSID，
+     * 不需定位權限），取不到再用 WifiInfo.getSSID()。只在名稱改變時記 log。
+     */
+    @SuppressWarnings("deprecation")
+    private void updateConnectionName() {
+        String name;
+        String type = "";
+        String error = null;
+        boolean ssidMissing = false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            NetworkInfo ni = cm == null ? null : cm.getActiveNetworkInfo();
+            if (ni == null || !ni.isConnected()) {
+                name = NetSpeed.connectionName(false, -1, null, null);
+            } else {
+                type = ni.getTypeName();
+                String extra = ni.getExtraInfo();
+                String ssid = null;
+                if (ni.getType() == ConnectivityManager.TYPE_WIFI && NetSpeed.cleanSsid(extra) == null) ssid = wifiSsid();
+                name = NetSpeed.connectionName(true, ni.getType(), extra, ssid);
+                ssidMissing = ni.getType() == ConnectivityManager.TYPE_WIFI && NetSpeed.cleanSsid(extra) == null
+                        && NetSpeed.cleanSsid(ssid) == null;
+            }
+        } catch (RuntimeException e) {
+            name = "";
+            error = e.toString();
+        }
+        if (name.equals(netName)) return;
+        netName = name;
+        if (error != null) {
+            Log.w(TAG, "浮窗連線名稱讀不到，不顯示：" + error);
+        } else {
+            Log.i(TAG, "浮窗連線名稱：" + name + (type == null || type.isEmpty() ? "" : "（" + type + "）")
+                    + (ssidMissing ? "，取不到 Wi-Fi 名稱" : ""));
+        }
+    }
+
+    /** WifiInfo 的 SSID（Android 9 沒有定位權限或定位關閉時為 &lt;unknown ssid&gt;）；失敗回傳 null。 */
+    @SuppressWarnings("deprecation")
+    private String wifiSsid() {
+        try {
+            WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            WifiInfo info = wifi == null ? null : wifi.getConnectionInfo();
+            return info == null ? null : info.getSSID();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** 先用 TrafficStats；回傳 UNSUPPORTED（-1）或失敗時改讀 /proc/net/dev（排除 lo）。回傳來源。 */
