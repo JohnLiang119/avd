@@ -393,6 +393,32 @@ public class MemLogicTest {
     }
 
     @Test
+    public void overlayDateIsZeroPaddedGregorian() {
+        long tw = 8 * 3_600_000L;
+        assertEquals("2026/12/22", MemLogic.overlayDate(1_797_923_250_000L, tw)); // 2026-12-22 15:07:30（UTC+8）
+        assertEquals("1970/01/01", MemLogic.overlayDate(0, 0));
+        assertEquals("1969/12/31", MemLogic.overlayDate(-1, 0));
+        assertEquals("2003/04/01", MemLogic.overlayDate(1_049_126_400_000L, tw)); // 2003-04-01 00:00（UTC+8）
+        // 跨年：UTC 2026-12-31 16:00 在 UTC+8 已是 2027/01/01，在 UTC 仍是 2026/12/31
+        long newYear = 1_798_732_800_000L;
+        assertEquals("2027/01/01", MemLogic.overlayDate(newYear, tw));
+        assertEquals("2026/12/31", MemLogic.overlayDate(newYear, 0));
+        assertEquals("2024/02/29", MemLogic.overlayDate(1_709_164_800_000L, 0)); // 閏日
+    }
+
+    @Test
+    public void overlayDateMatchesJavaTimeEveryDay() {
+        // 1900-01-01 到 2200-12-31 每天中午（UTC）與 java.time 比對
+        java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("uuuu/MM/dd");
+        long first = java.time.LocalDate.of(1900, 1, 1).toEpochDay();
+        long last = java.time.LocalDate.of(2200, 12, 31).toEpochDay();
+        for (long d = first; d <= last; d++) {
+            String expected = java.time.LocalDate.ofEpochDay(d).format(f);
+            assertEquals(expected, MemLogic.overlayDate(d * 86_400_000L + 43_200_000L, 0));
+        }
+    }
+
+    @Test
     public void alertDotIsTwentyPercentLargerButSmallerThanCapsule() {
         assertEquals(12, MemLogic.OVERLAY_DOT_DP);
         assertEquals(29, MemLogic.alertDotPx(24)); // density 2：24 px → 29 px
