@@ -263,6 +263,10 @@
         沒開時清單維持只列 MediaStore。本 App 不上架 Play 商店，不受其對此權限的審查限制。
     -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Android 9 以下把下載結果存到公用的 Movies／Music 需要此權限 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <!-- NFC 讀卡機：兩者皆為普通權限，安裝即授予，無執行期請求（design.md D7）。 -->
     <uses-permission android:name="android.permission.NFC" />
