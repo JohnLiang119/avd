@@ -5,7 +5,6 @@ import {
   DEFAULT_WATCH_SETTINGS,
   clipText,
   describeChannelEnd,
-  describeNewVideos,
   describeTaskEnd,
   describeTvLine,
   sanitizeWatchSettings,
@@ -63,18 +62,6 @@ describe('describeChannelEnd', () => {
     })).toBeNull();
     expect(describeChannelEnd({ playlists: [{ subTasks: [{ status: 'success' }] }] })?.text)
       .toBe('頻道：成功 1 部，失敗 0 部');
-  });
-});
-
-describe('describeNewVideos', () => {
-  it('最多列 3 個標題，其餘寫「等 N 部」', () => {
-    expect(describeNewVideos(['A'])).toEqual({ title: '發現 1 部新片', text: 'A（已排隊下載）' });
-    expect(describeNewVideos(['A', 'B', 'C', 'D', ' '])).toEqual({
-      title: '發現 4 部新片',
-      text: 'A、B、C 等 4 部（已排隊下載）',
-    });
-    expect(describeNewVideos([])).toBeNull();
-    expect(describeNewVideos(['', '  '])).toBeNull();
   });
 });
 

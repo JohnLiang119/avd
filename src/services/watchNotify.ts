@@ -64,8 +64,6 @@ export const DEFAULT_WATCH_SETTINGS: WatchNotifySettings = {
 export const CANCELLED_MESSAGE = '已手動中止下載';
 /** 失敗原因最多列幾個字。 */
 export const REASON_MAX = 60;
-/** 新片通知最多列幾個標題。 */
-export const NEW_VIDEO_TITLES_MAX = 3;
 
 // ---- 純函式 ----
 
@@ -101,15 +99,6 @@ export function describeChannelEnd(channel: WatchChannelInfo): WatchMessage | nu
   if (ok === 0 && failed === 0) return null;
   const name = (channel.channelTitle || '').trim() || '頻道';
   return { title: '頻道下載完成', text: `${name}：成功 ${ok} 部，失敗 ${failed} 部` };
-}
-
-/** 定時檢查發現新片：「發現 N 部新片」，內文最多列 3 個標題。 */
-export function describeNewVideos(titles: string[]): WatchMessage | null {
-  const list = titles.map(t => (t || '').trim()).filter(Boolean);
-  if (list.length === 0) return null;
-  const shown = list.slice(0, NEW_VIDEO_TITLES_MAX).join('、');
-  const rest = list.length > NEW_VIDEO_TITLES_MAX ? ` 等 ${list.length} 部` : '';
-  return { title: `發現 ${list.length} 部新片`, text: `${shown}${rest}（已排隊下載）` };
 }
 
 /** 原生端回傳的設定 → 型別安全的物件；缺欄位用預設值。 */

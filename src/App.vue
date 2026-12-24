@@ -1191,13 +1191,13 @@
                 />
               </template>
             </van-cell>
-            <van-cell title="頻道新片／下載" label="發現新片、下載完成或失敗；頻道批次只在全部跑完時發一則" center>
+            <van-cell title="下載完成／失敗" label="發現新片不通知；頻道批次只在全部跑完時發一則" center>
               <template #right-icon>
                 <van-switch
                   :model-value="watchSettings.download"
                   size="18px"
                   :disabled="!watchSettings.enabled"
-                  aria-label="頻道新片／下載"
+                  aria-label="下載完成／失敗"
                   @update:model-value="(v: boolean) => onWatchToggle('download', v)"
                 />
               </template>
@@ -2526,7 +2526,6 @@ import {
 } from './services/carBluetooth';
 import {
   describeChannelEnd,
-  describeNewVideos,
   describeTaskEnd,
   describeTvLine,
   getWatchNotifySettings,
@@ -3875,8 +3874,6 @@ const checkAllMonitoredChannels = async (isManual = false) => {
   apiKeyRejectedThisRound = false;
 
   let newVideoCount = 0;
-  // 本輪排入的新片標題，供手錶通知（watch-notify D4）
-  const newVideoTitles: string[] = [];
   // 符合既有新片條件、但未命中關鍵字而未建立任務的影片數（K）。
   // 與 newVideoCount（N）互斥：命中但因直播／狀態未知而未處理者兩者皆不計入。
   let keywordFilteredCount = 0;
@@ -3965,7 +3962,6 @@ const checkAllMonitoredChannels = async (isManual = false) => {
         // 優先插隊至佇列最前面第一位！
         tasks.value.unshift(buildChannelVideoTask(vid, channel, taskStore.nextTaskId()));
         newVideoCount++;
-        newVideoTitles.push(vid.title);
       }
 
       applyChannelAnchor(channel, nextChannelBaseline(videos, channelLastPub, unhandledVideoIds), now);
@@ -4018,9 +4014,6 @@ const checkAllMonitoredChannels = async (isManual = false) => {
 
   // 全數失敗且全為裝置離線時，文案才指向連線問題；否則指向 API 擷取失敗。
   const allOffline = failedCount > 0 && offlineFailureCount === failedCount;
-
-  // 手錶通知（watch-notify D4）：下方每個有新片的分支都會排隊下載，這裡統一發一則
-  if (newVideoCount > 0) postWatchNotify('download', describeNewVideos(newVideoTitles));
 
   if (blockedMidRound) {
     // 本輪中途停擺：其餘頻道未檢查。此分支優先於下方判斷 ——
