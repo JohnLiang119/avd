@@ -9,11 +9,14 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Rational;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -119,15 +122,28 @@ public class PlayerActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextColor(Color.WHITE);
-        view.setBackgroundColor(0x99000000);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        // 膠囊形；電視遙控器選到時加白框
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused}, pill(pad, true));
+        background.addState(new int[0], pill(pad, false));
+        view.setBackground(background);
         view.setFocusable(true);
-        view.setPadding(pad, pad, pad, pad);
+        view.setPadding(pad * 5 / 6, pad / 3, pad * 5 / 6, pad / 3);
         view.setOnClickListener(onClick);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.setMarginStart(pad);
+        params.setMarginStart(pad * 2 / 3);
         view.setLayoutParams(params);
         return view;
+    }
+
+    private static GradientDrawable pill(int radius, boolean focused) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(0x80000000);
+        shape.setCornerRadius(radius * 4);
+        if (focused) shape.setStroke(Math.max(2, radius / 6), Color.WHITE);
+        return shape;
     }
 
     private boolean isAudio() {
