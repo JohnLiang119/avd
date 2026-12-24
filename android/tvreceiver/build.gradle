@@ -38,6 +38,8 @@ android {
     sourceSets {
         main {
             java.srcDirs += '../camstream/src/main/java'
+            // 自動更新的共用程式（OpenSpec app-auto-update D1）
+            java.srcDirs += '../appupdate/src/main/java'
         }
     }
     compileOptions {

@@ -55,6 +55,8 @@ public class ReceiverService extends Service {
     private MemMonitor memMonitor;
     /** 給等待畫面的記憶體區塊（tv-memory-panel）讀取；服務未啟動時為 null。 */
     private static volatile MemMonitor sharedMonitor;
+    /** 自動更新（OpenSpec app-auto-update D4）。 */
+    private TvUpdater updater;
 
     static void start(Context context) {
         Intent intent = new Intent(context, ReceiverService.class);
@@ -92,6 +94,14 @@ public class ReceiverService extends Service {
             memMonitor = null;
             Log.e(TAG, "記憶體監控無法啟動", e);
         }
+        try {
+            updater = new TvUpdater(this);
+            updater.start();
+        } catch (Exception e) {
+            // 自動更新失敗不能影響鏡頭接收
+            updater = null;
+            Log.e(TAG, "自動更新無法啟動", e);
+        }
         running = true;
         acceptThread = new Thread(this::acceptLoop, "avd-receiver-accept");
         acceptThread.start();
@@ -113,6 +123,7 @@ public class ReceiverService extends Service {
         if (s != null) s.close("接收服務已停止");
         sharedMonitor = null;
         if (memMonitor != null) memMonitor.stop();
+        if (updater != null) updater.stop();
         super.onDestroy();
     }
 

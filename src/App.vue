@@ -1367,9 +1367,25 @@
               <van-switch v-model="updateCheckOnStartup" size="18px" aria-label="開啟 App 時檢查更新" />
             </template>
           </van-cell>
-          <van-cell title="有新版直接更新" center label="發現新版時不用再按「立即更新」，直接下載並開啟安裝（Android 仍需你在系統安裝畫面按確認）">
+          <van-cell title="有新版直接更新" center label="發現新版時不用再按「立即更新」，直接下載並安裝（Android 12 以上直接裝好；更舊的系統仍需在安裝畫面按確認）">
             <template #right-icon>
               <van-switch v-model="updateAutoInstall" size="18px" :disabled="!updateCheckOnStartup" aria-label="有新版直接更新" />
+            </template>
+          </van-cell>
+          <!-- 背景自動更新（OpenSpec app-auto-update）：僅 Android，開關由原生端持有 -->
+          <van-cell
+            v-if="!isTauri() && autoUpdateSettings"
+            title="背景自動更新"
+            center
+            :label="describeAutoUpdate(autoUpdateSettings)"
+          >
+            <template #right-icon>
+              <van-switch
+                :model-value="autoUpdateSettings.autoUpdate"
+                size="18px"
+                aria-label="背景自動更新"
+                @update:model-value="onAutoUpdateToggle"
+              />
             </template>
           </van-cell>
           <van-cell title="測試版更新" center label="Pre-release">
@@ -1949,7 +1965,8 @@
           </div>
           <div v-if="updateInstallLaunched" style="margin-top: 12px; text-align: left;">
             <div style="font-size: 12px; color: #64748b; line-height: 1.6;">
-              請在系統安裝畫面按「安裝」。若沒有看到安裝畫面，請按「重新開啟安裝」；仍然不行可改用瀏覽器下載。
+              Android 12 以上會直接裝好，AVD 自動關閉，之後從通知或桌面重新開啟；較舊的系統請在安裝畫面按「安裝」。
+              若都沒有動靜，請按「重新開啟安裝」；仍然不行可改用瀏覽器下載。
             </div>
             <div style="display: flex; gap: 8px; margin-top: 10px;">
               <van-button size="small" type="primary" block @click="reopenApkInstaller">重新開啟安裝</van-button>
@@ -2525,6 +2542,14 @@ import {
   type CarScheduleState,
 } from './services/carBluetooth';
 import {
+  describeAutoUpdate,
+  getAutoUpdateSettings,
+  setAutoUpdate,
+  shouldCheckOnResume,
+  shouldPromptVersion,
+  type AutoUpdateSettings,
+} from './services/appUpdate';
+import {
   describeChannelEnd,
   describeTaskEnd,
   describeTvLine,
@@ -2655,6 +2680,8 @@ const handleBeforeCloseUpdateModal = (action: string) => {
     if (isUpdating.value && !updateFailed.value) {
       return false; // 下載進行中禁止關閉
     }
+    // 這次開啟期間不再為同一版自動跳出（app-auto-update D3）；手動檢查不受影響
+    dismissedUpdateVersion.value = updateInfo.value.latestVersion;
     return true; // 允許關閉
   }
   return true;
@@ -2695,11 +2722,17 @@ const updateCheckOnStartup = storage.defineSetting('avd_update_check_on_startup'
 const updateAutoInstall = storage.defineSetting('avd_update_auto_install', false);
 
 // 啟動時靜默檢查更新 (背景執行，不打擾)
+/** 本次開啟期間按過「稍後再說」的版本（app-auto-update D3）。 */
+const dismissedUpdateVersion = ref('');
+let lastUpdateCheckAt = 0;
+
 const checkUpdateOnStartup = async () => {
   if (!updateCheckOnStartup.value) return;
+  lastUpdateCheckAt = Date.now();
   try {
     const res = await UpdateService.checkForUpdates(version, 5000);
-    if (res.hasUpdate) {
+    if (res.hasUpdate && shouldPromptVersion(res.latestVersion, dismissedUpdateVersion.value)
+        && !showUpdateModal.value && !isUpdating.value) {
       updateInfo.value = res;
       updateFailed.value = false;
       isUpdating.value = false;
@@ -2747,7 +2780,7 @@ const startDownloadAndInstall = async () => {
       if (apkPath) {
         downloadedApkPath.value = apkPath;
         updateInstallLaunched.value = true;
-        updateStatusText.value = '已開啟系統安裝畫面';
+        updateStatusText.value = '已交給系統安裝';
       }
       return;
     } catch (e: any) {
@@ -4474,6 +4507,29 @@ const carBtPickerActions = computed(() => carBtBonded.value.map((d) => ({
   subname: describeBondedKind(d.kind) || d.address,
 })));
 
+// ---- 背景自動更新（OpenSpec app-auto-update）----
+// 檢查、下載、安裝都在原生端；這裡只有設定頁的開關與上次檢查說明。
+
+const autoUpdateSettings = ref<AutoUpdateSettings | null>(null);
+
+const loadAutoUpdate = async () => {
+  if (isTauri()) return;
+  try {
+    autoUpdateSettings.value = await getAutoUpdateSettings();
+  } catch (e) {
+    console.error('[appUpdate] 讀取設定失敗', e);
+  }
+};
+
+const onAutoUpdateToggle = async (value: boolean) => {
+  try {
+    autoUpdateSettings.value = await setAutoUpdate(value);
+  } catch (e) {
+    console.error('[appUpdate] 儲存設定失敗', e);
+    showToast('背景自動更新設定儲存失敗');
+  }
+};
+
 // ---- 手錶通知（OpenSpec watch-notify）----
 // 開關由原生端持有（鬧鐘、車機、定時問電視都在 WebView 之外發生），每次開設定都重讀。
 
@@ -5664,6 +5720,7 @@ watch(showSettingsModal, (open) => {
   void loadCarBluetooth();
   void loadCarSchedule();
   void loadWatchNotify();
+  void loadAutoUpdate();
   startRadioStatusPolling();
 });
 
@@ -7211,6 +7268,15 @@ App.addListener('appStateChange', ({ isActive }: { isActive: boolean }) => {
     void loadCarBluetooth();
     // 從 VLC 等外部播放器回來：電台可能已被停止，快捷鈕要回到播放圖示
     void refreshRadioStatus();
+    // 切回 App 也檢查更新（app-auto-update D3）：改版後打開手機就能看到新版
+    if (shouldCheckOnResume({
+      enabled: updateCheckOnStartup.value,
+      lastCheckAt: lastUpdateCheckAt,
+      now: Date.now(),
+      busy: showUpdateModal.value || isUpdating.value,
+    })) {
+      void checkUpdateOnStartup();
+    }
   }
 });
 

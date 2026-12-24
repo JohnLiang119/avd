@@ -7,8 +7,8 @@ android {
         applicationId "com.mattpocock.avd"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 232
-        versionName "1.0.195"
+        versionCode 233
+        versionName "1.0.196"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -41,6 +41,8 @@ android {
         main {
             // 即時鏡頭經熱點傳到電視的封包格式，與電視端「AVD 鏡頭接收」共用（OpenSpec live-camera-hotspot D2）
             java.srcDirs += '../camstream/src/main/java'
+            // 自動更新的共用程式（OpenSpec app-auto-update D1）
+            java.srcDirs += '../appupdate/src/main/java'
         }
     }
     packagingOptions {

@@ -1775,19 +1775,9 @@ public class YoutubeDlPlugin extends Plugin {
                 return;
             }
 
-            Context context = getContext();
-            android.net.Uri apkUri = androidx.core.content.FileProvider.getUriForFile(
-                context,
-                context.getPackageName() + ".fileprovider",
-                apkFile
-            );
-
-            android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW);
-            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-
-            context.startActivity(intent);
+            // OpenSpec app-auto-update D3：以 PackageInstaller 安裝，Android 12 以上免確認；
+            // 建立工作階段失敗時退回原本的系統安裝畫面（ACTION_VIEW）
+            AppUpdate.installInteractive(getContext(), apkFile);
 
             JSObject ret = new JSObject();
             ret.put("success", true);
