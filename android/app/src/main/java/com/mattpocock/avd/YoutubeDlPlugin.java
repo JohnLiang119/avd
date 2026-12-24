@@ -60,7 +60,9 @@ import android.net.wifi.WifiManager;
                 // API 33+ 用 media，以下用 storage；打開清單時才請求，被拒時清單照樣列出本 App 自己的檔。
                 @Permission(alias = "media", strings = {
                         Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO}),
-                @Permission(alias = "storage", strings = {Manifest.permission.READ_EXTERNAL_STORAGE})
+                @Permission(alias = "storage", strings = {Manifest.permission.READ_EXTERNAL_STORAGE}),
+                // API 28 以下寫入公用資料夾與相簿需要；下載開始前請求
+                @Permission(alias = "writeStorage", strings = {Manifest.permission.WRITE_EXTERNAL_STORAGE})
         })
 public class YoutubeDlPlugin extends Plugin {
 
@@ -911,6 +913,28 @@ public class YoutubeDlPlugin extends Plugin {
         return "127.0.0.1";
     }
 
+    @PermissionCallback
+    private void downloadPermissionCallback(PluginCall call) {
+        if (getPermissionState("writeStorage") == PermissionState.GRANTED) {
+            download(call);
+        } else {
+            call.reject("需要「儲存」權限才能把下載的檔案存到相簿");
+        }
+    }
+
+    /** 讓媒體庫收錄剛寫入的檔案並回傳 content URI；逾時或失敗回傳 null。 */
+    private android.net.Uri scanIntoMediaStore(File file) throws InterruptedException {
+        final android.net.Uri[] result = new android.net.Uri[1];
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        android.media.MediaScannerConnection.scanFile(getContext(),
+                new String[]{file.getAbsolutePath()}, null, (path, scanned) -> {
+                    result[0] = scanned;
+                    latch.countDown();
+                });
+        latch.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        return result[0];
+    }
+
     @PluginMethod
     public void download(PluginCall call) {
         if (!isInitialized) {
@@ -925,6 +949,12 @@ public class YoutubeDlPlugin extends Plugin {
 
         if (url == null || url.isEmpty()) {
             call.reject("Must provide an url");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState("writeStorage") != PermissionState.GRANTED) {
+            requestPermissionForAlias("writeStorage", call, "downloadPermissionCallback");
             return;
         }
 
@@ -1234,7 +1264,10 @@ public class YoutubeDlPlugin extends Plugin {
                     contentUri = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
                 }
                 
-                android.net.Uri uri = getContext().getContentResolver().insert(contentUri, values);
+                // API 28 以下沒有 RELATIVE_PATH，經 MediaStore 寫入的位置與子資料夾都不受控，改為直接寫檔
+                android.net.Uri uri = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? getContext().getContentResolver().insert(contentUri, values)
+                        : null;
                 if (uri != null) {
                     try (java.io.OutputStream out = getContext().getContentResolver().openOutputStream(uri);
                          java.io.InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(finalFile), 8 * 1024 * 1024)) {
@@ -1261,7 +1294,12 @@ public class YoutubeDlPlugin extends Plugin {
                         }
                     }
                     ret.put("path", destFile.getAbsolutePath());
-                    ret.put("mediaUri", android.net.Uri.fromFile(destFile).toString());
+                    uri = scanIntoMediaStore(destFile);
+                    ret.put("mediaUri", (uri != null ? uri : android.net.Uri.fromFile(destFile)).toString());
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        String base = finalExt.equals("mp3") ? "Music/" : "Movies/";
+                        ret.put("path", "「" + base + (cleanSubFolder.isEmpty() ? "" : cleanSubFolder + "/") + "」資料夾中");
+                    }
                 }
                 long fileSizeBytes = finalFile.length();
                 ret.put("fileSizeBytes", fileSizeBytes);

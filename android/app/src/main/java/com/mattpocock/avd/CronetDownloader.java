@@ -20,6 +20,7 @@ public class CronetDownloader {
     private static CronetEngine cronetEngine;
     private final Executor executor = Executors.newSingleThreadExecutor();
     private UrlRequest currentRequest;
+    private HttpDownloader fallback;
     
     public interface DownloadCallback {
         void onProgress(int percent, String speedStr);
@@ -29,12 +30,21 @@ public class CronetDownloader {
 
     public static synchronized void init(Context context) {
         if (cronetEngine == null) {
-            CronetEngine.Builder builder = new CronetEngine.Builder(context);
-            cronetEngine = builder.build();
+            try {
+                CronetEngine.Builder builder = new CronetEngine.Builder(context);
+                cronetEngine = builder.build();
+            } catch (RuntimeException | LinkageError e) {
+                // Cronet 來自 Google Play 服務；沒有該服務的裝置會在此丟例外。
+                // 不得往外拋：呼叫端是插件的 load()，一拋整個 YoutubeDl 插件就載入失敗。
+                Log.w(TAG, "Cronet 不可用，下載改用 HttpURLConnection", e);
+            }
         }
     }
 
     public void cancel() {
+        if (fallback != null) {
+            fallback.cancel();
+        }
         if (currentRequest != null) {
             currentRequest.cancel();
             currentRequest = null;
@@ -43,7 +53,9 @@ public class CronetDownloader {
 
     public void download(String url, Map<String, String> headers, File destFile, DownloadCallback callback) {
         if (cronetEngine == null) {
-            callback.onError(new IllegalStateException("CronetEngine not initialized"));
+            fallback = new HttpDownloader();
+            final HttpDownloader downloader = fallback;
+            executor.execute(() -> downloader.download(url, headers, destFile, callback));
             return;
         }
 
