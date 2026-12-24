@@ -93,6 +93,8 @@ dependencies {
     // 目標是無 Content-Length 的 icecast 型 AAC 串流，MediaPlayer 對這類串流的
     // 起播延遲與斷線重連依廠牌而異，而早上六點沒有人在旁邊按重試。
     implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    // 內建播放頁面的畫面與控制列
+    implementation 'androidx.media3:media3-ui:1.11.1'
 
     // 即時鏡頭（OpenSpec live-camera-tv design.md D2、D9）：CameraX 預覽＋錄影。
     // camera-video 依賴 media3-muxer／container 1.9.0；顯式對齊到與 exoplayer 相同的 1.11.1。

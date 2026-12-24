@@ -1460,16 +1460,14 @@ public class YoutubeDlPlugin extends Plugin {
             return;
         }
         try {
-            // 播放互斥：交給 VLC 之前，先停掉本 App 正在播的電台或 MP3／MP4
+            // 播放互斥：開啟播放頁面之前，先停掉本 App 正在播的電台或 MP3／MP4
             RadioPlaybackService.stopIfPlaying(getContext());
             android.net.Uri uri = android.net.Uri.parse(uriString);
             String mimeType = call.getString("mimeType", "video/*");
-            android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, mimeType);
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            getContext().startActivity(intent);
+            android.content.Intent intent = new android.content.Intent(getContext(), PlayerActivity.class);
+            intent.setData(uri);
+            intent.putExtra(PlayerActivity.EXTRA_MIME_TYPE, mimeType);
+            getActivity().startActivity(intent);
             call.resolve();
         } catch (Exception e) {
             Log.e(TAG, "Failed to play video", e);
