@@ -34,6 +34,7 @@ public class PlayerService extends MediaSessionService {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
     private MediaSession session;
+    private static PlayerService instance;
 
     private final Runnable periodicSave = new Runnable() {
         @Override
@@ -47,6 +48,15 @@ public class PlayerService extends MediaSessionService {
         return prefs(context).getLong(uri.toString(), 0);
     }
 
+    /** 關掉播放畫面或小視窗時停止；須在主執行緒呼叫。 */
+    static void stopPlayback() {
+        if (instance == null) return;
+        instance.savePosition();
+        instance.player.pause();
+        instance.player.stop();
+        instance.player.clearMediaItems();
+    }
+
     private static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS, MODE_PRIVATE);
     }
@@ -54,6 +64,7 @@ public class PlayerService extends MediaSessionService {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         player = new ExoPlayer.Builder(this)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
@@ -144,6 +155,7 @@ public class PlayerService extends MediaSessionService {
         session.release();
         player.release();
         session = null;
+        instance = null;
         super.onDestroy();
     }
 }

@@ -1,19 +1,24 @@
 package com.mattpocock.avd;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
 import android.app.UiModeManager;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.util.Rational;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -26,6 +31,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
 import androidx.media3.ui.PlayerView;
@@ -33,8 +39,10 @@ import androidx.media3.ui.PlayerView;
 import com.google.common.util.concurrent.ListenableFuture;
 
 /**
- * 內建播放頁面：全螢幕播放下載結果，播放器在 {@link PlayerService}，所以關螢幕或切走仍繼續出聲；
- * 按返回則停止。播放速度在控制列的設定選單；播不動的格式可由右上角改用外部播放器。
+ * 內建播放頁面：全螢幕播放下載結果，播放器在 {@link PlayerService}，所以關螢幕或切走仍繼續出聲。
+ * 按返回、「小視窗」或首頁鍵縮成子母畫面，App 其他功能照常使用；關掉小視窗才停止。
+ * 純音訊沒有小視窗，返回後在背景繼續播。電視與不支援子母畫面的裝置，返回即停止。
+ * 播放速度在控制列的設定選單；播不動的格式可改用外部播放器。
  */
 public class PlayerActivity extends Activity {
     static final String EXTRA_MIME_TYPE = "mimeType";
@@ -46,6 +54,10 @@ public class PlayerActivity extends Activity {
     private MediaController controller;
     private Uri uri;
     private String mimeType;
+    private View overlay;
+    private boolean stopped;
+    private boolean leftPip;
+    private boolean openingExternal;
 
     private final Player.Listener listener = new Player.Listener() {
         @Override
@@ -84,24 +96,114 @@ public class PlayerActivity extends Activity {
         root.addView(playerView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        final TextView external = new TextView(this);
-        external.setText("外部播放器");
-        external.setTextColor(Color.WHITE);
-        external.setBackgroundColor(0x99000000);
-        external.setFocusable(true);
         int pad = Math.round(12 * getResources().getDisplayMetrics().density);
-        external.setPadding(pad, pad, pad, pad);
-        external.setOnClickListener(v -> openExternally());
+        final LinearLayout buttons = new LinearLayout(this);
+        if (canPip()) {
+            buttons.addView(button("小視窗", pad, v -> minimize()));
+        }
+        buttons.addView(button("外部播放器", pad, v -> openExternally()));
+        overlay = buttons;
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.END);
         params.setMargins(pad, pad, pad, pad);
-        root.addView(external, params);
+        root.addView(buttons, params);
         playerView.setControllerVisibilityListener(
-                (PlayerView.ControllerVisibilityListener) visibility -> external.setVisibility(visibility));
+                (PlayerView.ControllerVisibilityListener) visibility -> overlay.setVisibility(visibility));
 
         setContentView(root);
         hideSystemBars();
+    }
+
+    private TextView button(String text, int pad, View.OnClickListener onClick) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(Color.WHITE);
+        view.setBackgroundColor(0x99000000);
+        view.setFocusable(true);
+        view.setPadding(pad, pad, pad, pad);
+        view.setOnClickListener(onClick);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMarginStart(pad);
+        view.setLayoutParams(params);
+        return view;
+    }
+
+    private boolean isAudio() {
+        return mimeType != null && mimeType.startsWith("audio/");
+    }
+
+    private boolean canPip() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isAudio() && !isTv()
+                && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    /** 縮成小視窗；系統不給（例如使用者關掉權限）時回傳 false。 */
+    private boolean enterPip() {
+        if (!canPip() || controller == null || controller.getPlayerError() != null) return false;
+        PictureInPictureParams.Builder params = new PictureInPictureParams.Builder();
+        VideoSize size = controller.getVideoSize();
+        if (size.width > 0 && size.height > 0) {
+            // 系統只接受 1:2.39 到 2.39:1
+            float ratio = Math.max(0.42f, Math.min(2.39f, (float) size.width / size.height));
+            params.setAspectRatio(new Rational(Math.round(ratio * 1000), 1000));
+        }
+        try {
+            return enterPictureInPictureMode(params.build());
+        } catch (IllegalStateException e) {
+            return false;
+        }
+    }
+
+    private void minimize() {
+        if (!enterPip()) {
+            Toast.makeText(this, "無法開啟小視窗，請確認系統允許子母畫面", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void close() {
+        PlayerService.stopPlayback();
+        finishAndRemoveTask();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (enterPip()) return;
+        if (isAudio() && !isTv()) {
+            moveTaskToBack(true);
+            return;
+        }
+        close();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // 開外部播放器也算離開，不可因此縮成小視窗
+        if (!openingExternal) enterPip();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
+        super.onPictureInPictureModeChanged(inPip, config);
+        playerView.setUseController(!inPip);
+        overlay.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        if (inPip) return;
+        hideSystemBars();
+        // 離開小視窗有兩種：放大（接著 onResume）與關閉（接著或已經 onStop）
+        if (stopped) {
+            close();
+        } else {
+            leftPip = true;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        leftPip = false;
+        openingExternal = false;
     }
 
     @Override
@@ -117,6 +219,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        stopped = false;
         if (uri == null) return;
         SessionToken token = new SessionToken(this, new ComponentName(this, PlayerService.class));
         final ListenableFuture<MediaController> future =
@@ -185,15 +288,15 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onStop() {
+        stopped = true;
+        if (leftPip) {
+            close();
+        }
         if (controller != null) {
-            // 返回鍵離開就停；電視按首頁鍵沒有通知列可控制，也停
-            if (isFinishing() || isTv()) {
+            // 電視按首頁鍵沒有通知列可控制，暫停
+            if (isTv()) {
                 controller.pause();
-                if (isFinishing()) {
-                    controller.stop();
-                    controller.clearMediaItems();
-                }
-            } else {
+            } else if (!isFinishing()) {
                 setVideoEnabled(false);
             }
             controller.removeListener(listener);
@@ -225,9 +328,10 @@ public class PlayerActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(uri, mimeType != null ? mimeType : "video/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        openingExternal = true;
         try {
             startActivity(intent);
-            finish();
+            close();
         } catch (Exception e) {
             Toast.makeText(this, "沒有可開啟的外部播放器", Toast.LENGTH_LONG).show();
         }
