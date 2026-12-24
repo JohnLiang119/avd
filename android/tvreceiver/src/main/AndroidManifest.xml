@@ -33,6 +33,10 @@
         tools:ignore="ProtectedPermissions" />
     <!-- 紅燈時自動清理背景 App（OpenSpec tv-auto-clean）：只用 killBackgroundProcesses，一般權限、安裝即授予 -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- 自動更新（OpenSpec app-auto-update D4）：以 PackageInstaller 安裝自己與 PrimeKey；
+         需在電視「允許安裝未知應用程式」，或 adb：appops set com.mattpocock.avd.tvreceiver REQUEST_INSTALL_PACKAGES allow -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
         android:allowBackup="false"
@@ -62,6 +66,11 @@
             android:name=".ReceiverService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- 自動更新的安裝結果：需要確認時開系統安裝畫面（OpenSpec app-auto-update D4） -->
+        <receiver
+            android:name=".UpdateStatusReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".BootReceiver"

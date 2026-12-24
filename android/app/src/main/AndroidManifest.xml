@@ -134,6 +134,24 @@
         </receiver>
 
         <!--
+            自動更新（OpenSpec app-auto-update）：每 15 分鐘（不計量網路）檢查並下載，App 閒置時更新自己；
+            接收器處理安裝結果、新版啟動後的「已更新」通知，以及開機後重新登錄排程。
+        -->
+        <service
+            android:name=".AppUpdateJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".AppUpdateReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
             手錶通知（OpenSpec watch-notify）：每 15 分鐘問一次電視記憶體；開機與 App 更新後重新登錄排程。
         -->
         <receiver
@@ -262,6 +280,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 12 起「更新自己」免確認（OpenSpec app-auto-update）；更舊的系統忽略此權限 -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!--
         早報鬧鐘。本 App 為側載發行（GitHub Releases），不受 Play 對 USE_EXACT_ALARM

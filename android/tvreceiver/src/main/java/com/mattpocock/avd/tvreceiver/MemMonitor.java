@@ -143,6 +143,11 @@ final class MemMonitor {
     private volatile boolean screenOff;
     private volatile boolean dreaming;
 
+    /** 是否在螢幕保護中（自動更新據此決定能否跳出安裝畫面，OpenSpec app-auto-update D4）。 */
+    boolean isDreaming() {
+        return dreaming;
+    }
+
     // ---- 以下只在監控執行緒使用 ----
     private RandomAccessFile meminfo;
     private int lastLoggedLevel = -1;
