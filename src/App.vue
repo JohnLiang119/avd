@@ -1173,6 +1173,86 @@
         </template>
 
         <!--
+          手錶通知（OpenSpec watch-notify）：僅 Android。手機發一般通知，由小米運動健康轉送到小米手錶。
+          開關由原生端持有；失敗類（鬧鐘失敗、車機未連線）本來就有通知，這裡不重複發。
+        -->
+        <template v-if="!isTauri() && watchSettings">
+          <p style="font-size: 13px; color: #64748b; margin-top: 12px; margin-bottom: 8px; font-weight: bold;">
+            手錶通知
+          </p>
+          <van-cell-group inset style="margin: 0; border: 1px solid #e2e8f0;">
+            <van-cell title="手錶通知" label="小米手錶：在小米運動健康的通知設定（App 通知）裡勾選 AVD，手錶就會收到" center>
+              <template #right-icon>
+                <van-switch
+                  :model-value="watchSettings.enabled"
+                  size="18px"
+                  aria-label="手錶通知"
+                  @update:model-value="(v: boolean) => onWatchToggle('enabled', v)"
+                />
+              </template>
+            </van-cell>
+            <van-cell title="頻道新片／下載" label="發現新片、下載完成或失敗；頻道批次只在全部跑完時發一則" center>
+              <template #right-icon>
+                <van-switch
+                  :model-value="watchSettings.download"
+                  size="18px"
+                  :disabled="!watchSettings.enabled"
+                  aria-label="頻道新片／下載"
+                  @update:model-value="(v: boolean) => onWatchToggle('download', v)"
+                />
+              </template>
+            </van-cell>
+            <van-cell title="電視記憶體紅燈" :label="describeTvLine(watchSettings)" center>
+              <template #right-icon>
+                <van-switch
+                  :model-value="watchSettings.tvMemory"
+                  size="18px"
+                  :disabled="!watchSettings.enabled"
+                  aria-label="電視記憶體紅燈"
+                  @update:model-value="(v: boolean) => onWatchToggle('tvMemory', v)"
+                />
+              </template>
+            </van-cell>
+            <van-cell title="鬧鐘響起" label="早報鬧鐘開始播放時；試播與直播不發" center>
+              <template #right-icon>
+                <van-switch
+                  :model-value="watchSettings.radio"
+                  size="18px"
+                  :disabled="!watchSettings.enabled"
+                  aria-label="鬧鐘響起"
+                  @update:model-value="(v: boolean) => onWatchToggle('radio', v)"
+                />
+              </template>
+            </van-cell>
+            <van-cell title="車機藍牙連上" label="連線排程或鬧鐘前把車機接回時；本來就連著不發" center>
+              <template #right-icon>
+                <van-switch
+                  :model-value="watchSettings.carBluetooth"
+                  size="18px"
+                  :disabled="!watchSettings.enabled"
+                  aria-label="車機藍牙連上"
+                  @update:model-value="(v: boolean) => onWatchToggle('carBluetooth', v)"
+                />
+              </template>
+            </van-cell>
+          </van-cell-group>
+          <van-button
+            size="small" block plain
+            style="margin-top: 8px; border-color: #e2e8f0; color: #64748b;"
+            :disabled="watchBusy"
+            @click="onWatchTest"
+          >發一則測試通知</van-button>
+          <!-- 異常才說話：通知權限被關時才出現 -->
+          <div
+            v-if="watchTestText || !watchSettings.notificationsAllowed"
+            style="font-size: 11px; color: #64748b; margin-top: 8px; line-height: 1.6;"
+          >
+            <div v-if="!watchSettings.notificationsAllowed">AVD 的通知目前被關閉，手錶收不到；按上方測試會要求開啟</div>
+            <div v-if="watchTestText">{{ watchTestText }}</div>
+          </div>
+        </template>
+
+        <!--
           NFC 讀卡機：僅 Android 提供（design.md D4）。讀卡只在彈窗開著時進行，
           進入點的 label 寫明要先開啟；「請將卡片靠近」只在彈窗內、且只在能讀卡時顯示。
         -->
@@ -2444,6 +2524,18 @@ import {
   type CarScheduleEntry,
   type CarScheduleState,
 } from './services/carBluetooth';
+import {
+  describeChannelEnd,
+  describeNewVideos,
+  describeTaskEnd,
+  describeTvLine,
+  getWatchNotifySettings,
+  postWatchNotify,
+  setWatchNotifySettings,
+  testWatchNotify,
+  type WatchCategory,
+  type WatchNotifySettings,
+} from './services/watchNotify';
 import {
   nextQuotaResetTime,
   apiKeyFingerprint,
@@ -3783,6 +3875,8 @@ const checkAllMonitoredChannels = async (isManual = false) => {
   apiKeyRejectedThisRound = false;
 
   let newVideoCount = 0;
+  // 本輪排入的新片標題，供手錶通知（watch-notify D4）
+  const newVideoTitles: string[] = [];
   // 符合既有新片條件、但未命中關鍵字而未建立任務的影片數（K）。
   // 與 newVideoCount（N）互斥：命中但因直播／狀態未知而未處理者兩者皆不計入。
   let keywordFilteredCount = 0;
@@ -3871,6 +3965,7 @@ const checkAllMonitoredChannels = async (isManual = false) => {
         // 優先插隊至佇列最前面第一位！
         tasks.value.unshift(buildChannelVideoTask(vid, channel, taskStore.nextTaskId()));
         newVideoCount++;
+        newVideoTitles.push(vid.title);
       }
 
       applyChannelAnchor(channel, nextChannelBaseline(videos, channelLastPub, unhandledVideoIds), now);
@@ -3923,6 +4018,9 @@ const checkAllMonitoredChannels = async (isManual = false) => {
 
   // 全數失敗且全為裝置離線時，文案才指向連線問題；否則指向 API 擷取失敗。
   const allOffline = failedCount > 0 && offlineFailureCount === failedCount;
+
+  // 手錶通知（watch-notify D4）：下方每個有新片的分支都會排隊下載，這裡統一發一則
+  if (newVideoCount > 0) postWatchNotify('download', describeNewVideos(newVideoTitles));
 
   if (blockedMidRound) {
     // 本輪中途停擺：其餘頻道未檢查。此分支優先於下方判斷 ——
@@ -4382,6 +4480,49 @@ const carBtPickerActions = computed(() => carBtBonded.value.map((d) => ({
   name: d.name,
   subname: describeBondedKind(d.kind) || d.address,
 })));
+
+// ---- 手錶通知（OpenSpec watch-notify）----
+// 開關由原生端持有（鬧鐘、車機、定時問電視都在 WebView 之外發生），每次開設定都重讀。
+
+const watchSettings = ref<WatchNotifySettings | null>(null);
+const watchBusy = ref(false);
+/** 測試通知的結果一行；沒有按過測試時為空。 */
+const watchTestText = ref('');
+
+const loadWatchNotify = async () => {
+  if (isTauri()) return;
+  watchTestText.value = '';
+  try {
+    watchSettings.value = await getWatchNotifySettings();
+  } catch (e) {
+    console.error('[watchNotify] 讀取設定失敗', e);
+  }
+};
+
+const onWatchToggle = async (key: 'enabled' | WatchCategory, value: boolean) => {
+  try {
+    watchSettings.value = await setWatchNotifySettings({ [key]: value });
+  } catch (e) {
+    console.error('[watchNotify] 儲存設定失敗', e);
+    showToast('手錶通知設定儲存失敗');
+  }
+};
+
+const onWatchTest = async () => {
+  if (watchBusy.value) return;
+  watchBusy.value = true;
+  try {
+    const r = await testWatchNotify();
+    watchSettings.value = r.settings;
+    const sent = r.posted ? '已發出測試通知' : '沒有發出：AVD 的通知被關閉了，請到系統設定開啟';
+    watchTestText.value = r.tv ? `${sent}；${r.tv}` : sent;
+  } catch (e) {
+    console.error('[watchNotify] 測試失敗', e);
+    watchTestText.value = '測試失敗';
+  } finally {
+    watchBusy.value = false;
+  }
+};
 
 const loadCarBluetooth = async () => {
   if (isTauri()) return;
@@ -5529,6 +5670,7 @@ watch(showSettingsModal, (open) => {
   void loadRadioAlarm();
   void loadCarBluetooth();
   void loadCarSchedule();
+  void loadWatchNotify();
   startRadioStatusPolling();
 });
 
@@ -6351,6 +6493,9 @@ const processQueue = async () => {
     }
   }
 
+  // 手錶通知（watch-notify D4）：單一影片各發一則；頻道群組只在全部跑完時發一則摘要
+  if (!parentChannel) postWatchNotify('download', describeTaskEnd(nextTask));
+
   if (parentPlaylist) {
     const allSubDone = parentPlaylist.subTasks.every(s => s.status === 'success' || s.status === 'error');
     if (allSubDone) {
@@ -6363,6 +6508,7 @@ const processQueue = async () => {
     if (allPlDone) {
       const hasError = parentChannel.playlists.some(p => p.status === 'error');
       parentChannel.status = hasError ? 'error' : 'success';
+      postWatchNotify('download', describeChannelEnd(parentChannel));
     }
   }
   isProcessingQueue.value = false;
@@ -6541,6 +6687,13 @@ const canCastToTv = !isTauri() && Capacitor.getPlatform() === 'android';
 const rememberedTv = storage.defineSetting<RememberedTv | null>('avd_cast_tv', null, {
   deserialize: (raw) => sanitizeRememberedTv(raw),
 });
+
+// 手錶通知的「電視記憶體」分類要問上次投放的電視（TVReceiver 與投放目標是同一台），
+// 啟動時與位址改變時交給原生端（watch-notify D2）。
+watch(() => rememberedTv.value?.host ?? '', (host) => {
+  if (!canCastToTv) return;
+  setWatchNotifySettings({ tvHost: host }).catch((e) => console.error('[watchNotify] 同步電視位址失敗', e));
+}, { immediate: true });
 
 /** 只聽聲音：電視只播聲音、畫面黑底（電視背光無法從外部關閉，改以音訊類型投放）。選擇會被記住。 */
 const castAudioOnly = storage.defineSetting('avd_cast_audio_only', false);

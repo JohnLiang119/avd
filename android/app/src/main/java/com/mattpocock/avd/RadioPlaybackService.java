@@ -299,12 +299,22 @@ public class RadioPlaybackService extends Service {
                         if (outcome == CarBluetooth.Outcome.NOT_CONNECTED
                                 || outcome == CarBluetooth.Outcome.ADAPTER_OFF) {
                             showCarBluetoothNotification(car, outcome);
+                        } else if (outcome == CarBluetooth.Outcome.CONNECTED) {
+                            WatchNotify.post(RadioPlaybackService.this, WatchNotify.CAT_CAR_BLUETOOTH,
+                                    "車機藍牙", CarBluetooth.describe(outcome, car.name));
                         }
                         beginPlayback();
                     }
                 });
             }
         }, "radio-alarm-car-bt").start();
+    }
+
+    /** 鬧鐘開始出聲：手錶通知（OpenSpec watch-notify D5）。試播、直播不發。 */
+    private void notifyWatchAlarm() {
+        String until = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(endAt));
+        WatchNotify.post(this, WatchNotify.CAT_RADIO, "鬧鐘響了",
+                WatchNotifyLogic.radioText(channel == null ? null : channel.name, until));
     }
 
     /** 連不上車機時的一鍵入口：實作與連線排程共用，見 {@link CarBluetooth#notifyNotConnected}。 */
@@ -480,6 +490,7 @@ public class RadioPlaybackService extends Service {
                         handler.removeCallbacks(giveUp);
                         Log.d(TAG, "playback ready");
                         updateNotification();
+                        if (MODE_ALARM.equals(mode)) notifyWatchAlarm();
                     }
                     if (state == Player.STATE_ENDED) {
                         if (localPlayback) {
