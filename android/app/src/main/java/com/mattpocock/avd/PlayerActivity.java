@@ -44,6 +44,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 /**
  * 內建播放頁面：全螢幕播放下載結果，播放器在 {@link PlayerService}，所以關螢幕或切走仍繼續出聲。
  * 按返回、「小視窗」或首頁鍵縮成子母畫面，App 其他功能照常使用；關掉小視窗才停止。
+ * 「隱藏」收起播放頁回到 App，只留聲音在背景播放，由通知列回到播放頁。
  * 純音訊沒有小視窗，返回後在背景繼續播。電視與不支援子母畫面的裝置，返回即停止。
  * 播放速度在控制列的設定選單；播不動的格式可改用外部播放器。
  */
@@ -59,18 +60,15 @@ public class PlayerActivity extends Activity {
     private String mimeType;
     private View overlay;
     private TextView pipButton;
-    private TextView hideButton;
-    /** 只聽聲音：畫面全黑、不解影像 */
-    private boolean videoHidden;
     private boolean stopped;
     private boolean leftPip;
-    private boolean openingExternal;
+    /** 開外部播放器或按「隱藏」而離開時，不可因此縮成小視窗 */
+    private boolean leavingWithoutPip;
 
     private final Player.Listener listener = new Player.Listener() {
         @Override
         public void onIsPlayingChanged(boolean isPlaying) {
-            // 只聽聲音時讓螢幕照常自動關閉
-            playerView.setKeepScreenOn(isPlaying && !videoHidden);
+            playerView.setKeepScreenOn(isPlaying);
         }
 
         @Override
@@ -110,9 +108,8 @@ public class PlayerActivity extends Activity {
             pipButton = button("小視窗", pad, v -> minimize());
             buttons.addView(pipButton);
         }
-        if (!isAudio()) {
-            hideButton = button("隱藏畫面", pad, v -> setVideoHidden(!videoHidden));
-            buttons.addView(hideButton);
+        if (!isTv()) {
+            buttons.addView(button("隱藏", pad, v -> hideToBackground()));
         }
         buttons.addView(button("外部播放器", pad, v -> openExternally()));
         overlay = buttons;
@@ -161,7 +158,7 @@ public class PlayerActivity extends Activity {
     }
 
     private boolean canPip() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isAudio() && !videoHidden && !isTv()
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isAudio() && !isTv()
                 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
@@ -188,6 +185,14 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    /** 收起播放頁回到 App 主畫面，聲音由服務在背景繼續播。 */
+    private void hideToBackground() {
+        leavingWithoutPip = true;
+        Intent app = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (app != null) startActivity(app);
+        moveTaskToBack(true);
+    }
+
     private void close() {
         PlayerService.stopPlayback();
         finishAndRemoveTask();
@@ -196,7 +201,7 @@ public class PlayerActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (enterPip()) return;
-        if ((isAudio() || videoHidden) && !isTv()) {
+        if (isAudio() && !isTv()) {
             moveTaskToBack(true);
             return;
         }
@@ -206,8 +211,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        // 開外部播放器也算離開，不可因此縮成小視窗
-        if (!openingExternal) enterPip();
+        if (!leavingWithoutPip) enterPip();
     }
 
     @Override
@@ -229,7 +233,7 @@ public class PlayerActivity extends Activity {
     protected void onResume() {
         super.onResume();
         leftPip = false;
-        openingExternal = false;
+        leavingWithoutPip = false;
     }
 
     @Override
@@ -259,7 +263,7 @@ public class PlayerActivity extends Activity {
                 Toast.makeText(this, "播放器啟動失敗", Toast.LENGTH_LONG).show();
                 return;
             }
-            setVideoEnabled(!videoHidden);
+            setVideoEnabled(true);
             controller.addListener(listener);
             playerView.setPlayer(controller);
             load();
@@ -269,9 +273,6 @@ public class PlayerActivity extends Activity {
     /** 同一個檔案已在播（從背景回來）就接著播，否則換片並從上次位置開始。 */
     private void load() {
         MediaItem current = controller.getCurrentMediaItem();
-        if (current == null || !current.mediaId.equals(uri.toString())) {
-            setVideoHidden(false);
-        }
         if (current != null && current.mediaId.equals(uri.toString())
                 && controller.getPlayerError() == null
                 && controller.getPlaybackState() != Player.STATE_IDLE) {
@@ -299,19 +300,6 @@ public class PlayerActivity extends Activity {
         }
         boolean audio = mimeType != null && mimeType.startsWith("audio/");
         return (audio ? AUDIO_MARK : "") + name;
-    }
-
-    private void setVideoHidden(boolean hidden) {
-        videoHidden = hidden;
-        if (hideButton != null) hideButton.setText(hidden ? "顯示畫面" : "隱藏畫面");
-        // 全黑的小視窗沒有意義
-        if (pipButton != null) pipButton.setVisibility(hidden ? View.GONE : View.VISIBLE);
-        View surface = playerView.getVideoSurfaceView();
-        if (surface != null) surface.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
-        if (controller != null) {
-            setVideoEnabled(!hidden);
-            playerView.setKeepScreenOn(controller.isPlaying() && !hidden);
-        }
     }
 
     /** 畫面看不到時不解影像，省電。 */
@@ -370,7 +358,7 @@ public class PlayerActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(uri, mimeType != null ? mimeType : "video/*");
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        openingExternal = true;
+        leavingWithoutPip = true;
         try {
             startActivity(intent);
             close();
