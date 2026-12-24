@@ -113,6 +113,20 @@
         </receiver>
 
         <!--
+            手錶通知（OpenSpec watch-notify）：每 15 分鐘問一次電視記憶體；開機與 App 更新後重新登錄排程。
+        -->
+        <receiver
+            android:name=".WatchNotifyReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
             車機連線排程的觸發，以及會讓排程登錄失效的系統事件（重開機、改時間、改時區）。
         -->
         <receiver

@@ -136,6 +136,10 @@ public class CarBluetoothConnectService extends Service {
 
                 if (last == CarBluetooth.Outcome.CONNECTED || last == CarBluetooth.Outcome.ALREADY_CONNECTED) {
                     connected = true;
+                    // 手錶通知（OpenSpec watch-notify D5）：本來就連著的不發
+                    if (last == CarBluetooth.Outcome.CONNECTED) {
+                        WatchNotify.post(this, WatchNotify.CAT_CAR_BLUETOOTH, "車機藍牙", CarBluetooth.describe(last, car.name));
+                    }
                     break;
                 }
                 // 權限或車機設定在迴圈中途消失：再試也沒有意義
