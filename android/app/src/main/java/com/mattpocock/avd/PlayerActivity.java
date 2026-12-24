@@ -1,11 +1,15 @@
 package com.mattpocock.avd;
 
 import android.app.Activity;
+import android.app.UiModeManager;
+import android.content.ComponentName;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,30 +17,48 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
-import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
-import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.MediaController;
+import androidx.media3.session.SessionToken;
 import androidx.media3.ui.PlayerView;
 
+import com.google.common.util.concurrent.ListenableFuture;
+
 /**
- * 內建播放頁面：全螢幕播放下載結果，記住播放位置；播放速度在控制列的設定選單。
- * 播不動的格式可由右上角改用外部播放器。離開畫面即停止播放。
+ * 內建播放頁面：全螢幕播放下載結果，播放器在 {@link PlayerService}，所以關螢幕或切走仍繼續出聲；
+ * 按返回則停止。播放速度在控制列的設定選單；播不動的格式可由右上角改用外部播放器。
  */
 public class PlayerActivity extends Activity {
     static final String EXTRA_MIME_TYPE = "mimeType";
-    private static final String PREFS = "player_positions";
+    /** 通知標題前綴，讓服務知道這是純音訊 */
+    static final String AUDIO_MARK = "♪ ";
 
     private PlayerView playerView;
-    private ExoPlayer player;
+    private ListenableFuture<MediaController> controllerFuture;
+    private MediaController controller;
     private Uri uri;
     private String mimeType;
-    private boolean playWhenReady = true;
+
+    private final Player.Listener listener = new Player.Listener() {
+        @Override
+        public void onIsPlayingChanged(boolean isPlaying) {
+            playerView.setKeepScreenOn(isPlaying);
+        }
+
+        @Override
+        public void onPlayerError(PlaybackException error) {
+            Toast.makeText(PlayerActivity.this, "無法播放，請改用外部播放器", Toast.LENGTH_LONG).show();
+            playerView.showController();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -83,53 +105,104 @@ public class PlayerActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent.getData() == null) return;
+        setIntent(intent);
+        uri = intent.getData();
+        mimeType = intent.getStringExtra(EXTRA_MIME_TYPE);
+        if (controller != null) load();
+    }
+
+    @Override
     protected void onStart() {
         super.onStart();
         if (uri == null) return;
-        player = new ExoPlayer.Builder(this)
-                .setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                        .build(), true)
-                .setHandleAudioBecomingNoisy(true)
-                .setSeekBackIncrementMs(10_000)
-                .setSeekForwardIncrementMs(10_000)
-                .build();
-        player.addListener(new Player.Listener() {
-            @Override
-            public void onIsPlayingChanged(boolean isPlaying) {
-                playerView.setKeepScreenOn(isPlaying);
+        SessionToken token = new SessionToken(this, new ComponentName(this, PlayerService.class));
+        final ListenableFuture<MediaController> future =
+                new MediaController.Builder(this, token).buildAsync();
+        controllerFuture = future;
+        future.addListener(() -> {
+            if (future != controllerFuture || future.isCancelled()) return;
+            try {
+                controller = future.get();
+            } catch (Exception e) {
+                Toast.makeText(this, "播放器啟動失敗", Toast.LENGTH_LONG).show();
+                return;
             }
+            setVideoEnabled(true);
+            controller.addListener(listener);
+            playerView.setPlayer(controller);
+            load();
+        }, ContextCompat.getMainExecutor(this));
+    }
 
-            @Override
-            public void onPlayerError(PlaybackException error) {
-                Toast.makeText(PlayerActivity.this,
-                        "無法播放，請改用外部播放器", Toast.LENGTH_LONG).show();
-                playerView.showController();
+    /** 同一個檔案已在播（從背景回來）就接著播，否則換片並從上次位置開始。 */
+    private void load() {
+        MediaItem current = controller.getCurrentMediaItem();
+        if (current != null && current.mediaId.equals(uri.toString())
+                && controller.getPlayerError() == null
+                && controller.getPlaybackState() != Player.STATE_IDLE) {
+            playerView.setKeepScreenOn(controller.isPlaying());
+            return;
+        }
+        MediaItem item = new MediaItem.Builder()
+                .setMediaId(uri.toString())
+                .setMediaMetadata(new MediaMetadata.Builder().setTitle(title()).build())
+                .build();
+        controller.setMediaItem(item, PlayerService.savedPosition(this, uri));
+        controller.prepare();
+        controller.play();
+    }
+
+    private String title() {
+        String name = uri.getLastPathSegment();
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+            } catch (Exception ignored) {
+                // 查不到就用網址最後一段
             }
-        });
-        playerView.setPlayer(player);
-        player.setMediaItem(MediaItem.fromUri(uri), prefs().getLong(uri.toString(), 0));
-        player.setPlayWhenReady(playWhenReady);
-        player.prepare();
+        }
+        boolean audio = mimeType != null && mimeType.startsWith("audio/");
+        return (audio ? AUDIO_MARK : "") + name;
+    }
+
+    /** 畫面看不到時不解影像，省電。 */
+    private void setVideoEnabled(boolean enabled) {
+        controller.setTrackSelectionParameters(controller.getTrackSelectionParameters()
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enabled)
+                .build());
+    }
+
+    private boolean isTv() {
+        UiModeManager manager = (UiModeManager) getSystemService(UI_MODE_SERVICE);
+        return manager != null
+                && manager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
     }
 
     @Override
     protected void onStop() {
-        if (player != null) {
-            long position = PlayerResume.positionToSave(player.getCurrentPosition(), player.getDuration());
-            // 播放失敗時位置不可信，保留原本記的
-            if (player.getPlayerError() == null) {
-                if (position > 0) {
-                    prefs().edit().putLong(uri.toString(), position).apply();
-                } else {
-                    prefs().edit().remove(uri.toString()).apply();
+        if (controller != null) {
+            // 返回鍵離開就停；電視按首頁鍵沒有通知列可控制，也停
+            if (isFinishing() || isTv()) {
+                controller.pause();
+                if (isFinishing()) {
+                    controller.stop();
+                    controller.clearMediaItems();
                 }
+            } else {
+                setVideoEnabled(false);
             }
-            playWhenReady = player.getPlayWhenReady();
+            controller.removeListener(listener);
             playerView.setPlayer(null);
-            player.release();
-            player = null;
+            controller = null;
+        }
+        if (controllerFuture != null) {
+            MediaController.releaseFuture(controllerFuture);
+            controllerFuture = null;
         }
         super.onStop();
     }
@@ -138,10 +211,6 @@ public class PlayerActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
-    }
-
-    private SharedPreferences prefs() {
-        return getSharedPreferences(PREFS, MODE_PRIVATE);
     }
 
     private void hideSystemBars() {

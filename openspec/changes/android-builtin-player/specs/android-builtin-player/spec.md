@@ -4,6 +4,17 @@
 
 ## ADDED Requirements
 
+### Requirement: 背景播放
+系統 SHALL 在螢幕關閉或切到其他畫面時繼續播放聲音，並在通知列提供暫停控制。
+
+#### Scenario: 關閉螢幕
+- **WHEN** 播放中關閉螢幕
+- **THEN** 聲音繼續
+
+#### Scenario: 按返回鍵
+- **WHEN** 使用者在播放頁面按返回鍵
+- **THEN** 播放停止
+
 ### Requirement: App 內播放
 系統 SHALL 以內建播放頁面開啟下載結果，並提供改用外部播放器的方式。
 
