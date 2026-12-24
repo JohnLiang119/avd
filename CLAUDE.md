@@ -29,3 +29,13 @@
 4. 合併後雲端自動建立標籤 `v<版號>` 與 Release；確認 Release 含 APK 與 MSI 後回報版本與連結。
 5. 任一驗證或雲端編譯失敗：**不得合併**，如實回報。
 
+## 本機（Windows）工作階段的發布規則（使用者 2026-12-24 指示）
+
+本機修改 AVD 後同樣走雲端發布，**不再執行 `avd_s/publish_all.ps1`**，不必詢問：
+1. 驗證：`npm test`、`npx vue-tsc --noEmit`、`npm run build`；修改原生程式時在本機編譯並測試
+   （Android：`gradlew :app:testDebugUnitTest :app:assembleDebug`；Rust：`cargo check`）。
+2. App 有變更時以 `node scripts/bump-version.mjs <版號 patch+1>` 進版（只改文件不進版）。
+   `src-tauri/Cargo.lock` 若為 CRLF 要先轉 LF，否則腳本找不到版號欄位。
+3. `git fetch` 後只做快轉，直接 `git push origin main`。
+4. 確認雲端工作流程成功、Release 含 APK 與 MSI 後回報版本與連結。
+5. 失敗時不重試、不繞過防呆，如實回報。`publish_all.ps1` 僅在雲端無法使用、且該版號尚未發布時備援。
