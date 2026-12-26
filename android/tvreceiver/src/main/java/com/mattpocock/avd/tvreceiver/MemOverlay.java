@@ -120,11 +120,11 @@ final class MemOverlay {
     }
 
     /**
-     * 日期與時間（「2026/12/23 3:45」）、連線名稱（空字串不顯示）與網路速度的兩個數字
-     * （已格式化，例如 "1.2"、"12"、"0.0"）。
+     * 日期與時間（「2026/12/23 3:45」）、連線名稱（空字串不顯示）、Wi-Fi 訊號強度（dBm；無效不顯示，
+     * tv-overlay-wifi-rssi）與網路速度的兩個數字（已格式化，例如 "1.2"、"12"、"0.0"）。
      */
-    void showStatus(String clock, String name, String down, String up) {
-        view.setStatus(clock, name, down, up);
+    void showStatus(String clock, String name, int rssi, String down, String up) {
+        view.setStatus(clock, name, rssi, down, up);
     }
 
     /** 防燒屏：依固定順序換到下一個位置（±4 dp 內）。 */
@@ -141,7 +141,8 @@ final class MemOverlay {
 
     /**
      * 自訂 View＋Canvas：固定大小，由右到左為圓點欄、8 dp、網速區塊（「  ↓ 」、下載數字欄、「 MB/s  ↑ 」、
-     * 上傳數字欄、「 MB/s」，位置固定）、連線名稱（靠右貼著網速，最寬 160 dp，過長以「…」截斷）、兩個空白、
+     * 上傳數字欄、「 MB/s」，位置固定）、Wi-Fi 訊號強度（靠右貼著網速，依強弱上色；tv-overlay-wifi-rssi D3）、
+     * 一個空白、連線名稱（最寬 160 dp，過長以「…」截斷；沒有訊號強度時貼著網速）、兩個空白、
      * 日期與時間（靠右貼著名稱；沒有名稱時貼著網速；tv-overlay-date D2）。數字在固定寬度的欄位裡靠右；只在內容改變時重畫（tv-overlay-net-name D2）。
      */
     static final class OverlayView extends View {
@@ -155,6 +156,8 @@ final class MemOverlay {
         private static final int NAME_MAX_DP = 160;
         /** 時間與名稱之間。 */
         private static final String NAME_GAP = "  ";
+        /** 名稱與訊號強度之間。 */
+        private static final String RSSI_GAP = " ";
         private static final int OUTLINE_COLOR = 0x99000000;
 
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -171,6 +174,7 @@ final class MemOverlay {
         private final float numWidth;
         private final float nameMaxWidth;
         private final float nameGapWidth;
+        private final float rssiGapWidth;
         /** 網速區塊的左緣（固定）。 */
         private final float speedLeft;
         private final float baseline;
@@ -184,6 +188,11 @@ final class MemOverlay {
         private String name = "";
         private String nameText = "";
         private float nameWidth;
+        /** Wi-Fi 訊號強度與畫出的文字（無效時為空字串）、寬度、顏色。 */
+        private int rssi = NetSpeed.RSSI_NONE;
+        private String rssiText = "";
+        private float rssiWidth;
+        private int rssiColor = NetSpeed.RSSI_COLOR_GOOD;
 
         OverlayView(Context c, int greenPx) {
             super(c);
@@ -209,11 +218,14 @@ final class MemOverlay {
             clockWidth = 12 * digit + 2 * text.measureText("/") + text.measureText(" ") + text.measureText(":");
             nameMaxWidth = NAME_MAX_DP * density;
             nameGapWidth = text.measureText(NAME_GAP);
-            speedLeft = pad + clockWidth + nameGapWidth + nameMaxWidth;
-            // 文字總寬即「2026/12/31 12:59  （最長的名稱）  ↓ 99.9 MB/s  ↑ 99.9 MB/s」
+            rssiGapWidth = text.measureText(RSSI_GAP);
+            // 訊號強度欄以「 -126」為準（tv-overlay-wifi-rssi D3）
+            float rssiMaxWidth = rssiGapWidth + text.measureText("-") + 3 * digit;
+            speedLeft = pad + clockWidth + nameGapWidth + nameMaxWidth + rssiMaxWidth;
+            // 文字總寬即「2026/12/31 12:59  （最長的名稱） -126  ↓ 99.9 MB/s  ↑ 99.9 MB/s」
             float speedWidth = text.measureText(DOWN_PREFIX) + numWidth + text.measureText(MIDDLE) + numWidth
                     + text.measureText(UNIT);
-            float textWidth = clockWidth + nameGapWidth + nameMaxWidth + speedWidth;
+            float textWidth = clockWidth + nameGapWidth + nameMaxWidth + rssiMaxWidth + speedWidth;
             Paint.FontMetrics fm = text.getFontMetrics();
             int textHeight = (int) Math.ceil(fm.descent - fm.ascent + 2 * stroke);
             width = (int) Math.ceil(pad + textWidth) + Math.round(GAP_DP * density) + dotSize;
@@ -228,9 +240,16 @@ final class MemOverlay {
             invalidate();
         }
 
-        void setStatus(String newClock, String newName, String newDown, String newUp) {
-            if (newClock.equals(clock) && newName.equals(name) && newDown.equals(down) && newUp.equals(up)) return;
+        void setStatus(String newClock, String newName, int newRssi, String newDown, String newUp) {
+            if (newClock.equals(clock) && newName.equals(name) && newRssi == rssi && newDown.equals(down)
+                    && newUp.equals(up)) return;
             clock = newClock;
+            if (newRssi != rssi) {
+                rssi = newRssi;
+                rssiText = NetSpeed.rssiText(newRssi);
+                rssiWidth = text.measureText(rssiText);
+                rssiColor = NetSpeed.rssiColor(newRssi);
+            }
             down = newDown;
             up = newUp;
             if (!newName.equals(name)) {
@@ -257,12 +276,18 @@ final class MemOverlay {
         @Override
         protected void onDraw(Canvas canvas) {
             float x = speedLeft;
-            float clockRight = x;
-            if (!nameText.isEmpty()) {
-                drawRight(canvas, nameText, x);
-                clockRight = x - nameWidth - nameGapWidth;
+            // 由網速左緣往左：訊號強度、名稱、時間（tv-overlay-wifi-rssi D3）
+            float right = x;
+            if (!rssiText.isEmpty()) {
+                drawLeft(canvas, rssiText, right - rssiWidth, rssiColor);
+                right -= rssiWidth;
             }
-            if (!clock.isEmpty()) drawRight(canvas, clock, clockRight);
+            if (!nameText.isEmpty()) {
+                if (right < x) right -= rssiGapWidth;
+                drawRight(canvas, nameText, right);
+                right -= nameWidth;
+            }
+            if (!clock.isEmpty()) drawRight(canvas, clock, right < x ? right - nameGapWidth : right);
             x = drawLeft(canvas, DOWN_PREFIX, x);
             x += numWidth;
             drawRight(canvas, down, x);
@@ -281,6 +306,13 @@ final class MemOverlay {
             canvas.drawText(s, x, baseline, outline);
             canvas.drawText(s, x, baseline, text);
             return x + text.measureText(s);
+        }
+
+        /** 同 {@link #drawLeft(Canvas, String, float)}，但字用指定顏色（描邊不變）。 */
+        private void drawLeft(Canvas canvas, String s, float x, int color) {
+            text.setColor(color);
+            drawLeft(canvas, s, x);
+            text.setColor(0xFFFFFFFF);
         }
 
         /** 靠右對齊到 right。 */

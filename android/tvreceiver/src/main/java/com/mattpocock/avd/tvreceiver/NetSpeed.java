@@ -217,6 +217,37 @@ final class NetSpeed {
         }
     }
 
+    // ---- Wi-Fi 訊號強度（tv-overlay-wifi-rssi D2）----
+
+    /** WifiInfo.INVALID_RSSI：讀不到。 */
+    static final int RSSI_INVALID = -127;
+    /** 不是 Wi-Fi（有線、未連線）或讀取失敗：不顯示。 */
+    static final int RSSI_NONE = Integer.MIN_VALUE;
+    /** 這個值以上為綠色。 */
+    static final int RSSI_GOOD = -60;
+    /** 這個值以上（到 -61）為黃色，以下為紅色。 */
+    static final int RSSI_FAIR = -75;
+    static final int RSSI_COLOR_GOOD = 0xFF22C55E;
+    static final int RSSI_COLOR_FAIR = 0xFFFACC15;
+    static final int RSSI_COLOR_WEAK = 0xFFEF4444;
+
+    /** 有效的 RSSI：-127（無效）與 0 以上（不可能的值）都不算。 */
+    static boolean rssiValid(int rssi) {
+        return rssi > RSSI_INVALID && rssi < 0;
+    }
+
+    /** 浮窗上的文字，例如 "-63"；無效時為空字串（不顯示）。 */
+    static String rssiText(int rssi) {
+        return rssiValid(rssi) ? String.valueOf(rssi) : "";
+    }
+
+    /** -60 以上綠、-61～-75 黃、-76 以下紅。 */
+    static int rssiColor(int rssi) {
+        if (rssi >= RSSI_GOOD) return RSSI_COLOR_GOOD;
+        if (rssi >= RSSI_FAIR) return RSSI_COLOR_FAIR;
+        return RSSI_COLOR_WEAK;
+    }
+
     /** dumpsys wifi 最多讀幾行（mWifiInfo 在狀態機紀錄之後，可能有數千行）。 */
     static final int DUMP_WIFI_MAX_LINES = 50_000;
 
