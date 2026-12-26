@@ -178,6 +178,24 @@ final class MemLogic {
         return year + (month < 10 ? "/0" : "/") + month + (day < 10 ? "/0" : "/") + day;
     }
 
+    /** 星期的中文單字，索引 0 為星期日（tv-overlay-weekday D1）。 */
+    static final String WEEKDAYS = "日一二三四五六";
+
+    /**
+     * 浮窗日期後的星期「五」（tv-overlay-weekday D1）：與 {@link #overlayDate} 用同一個日數，換日時一起變。
+     * 1970-01-01 為星期四；負的時間（1970 年以前）也正確。不配置 Calendar。
+     */
+    static char overlayWeekday(long wallMs, long offsetMs) {
+        long days = Math.floorDiv(wallMs + offsetMs, 86_400_000L);
+        return WEEKDAYS.charAt((int) Math.floorMod(days + 4, 7L));
+    }
+
+    /** 浮窗的日期、星期與時間「2026/12/25(五) 8:43」（tv-overlay-weekday D1）。 */
+    static String overlayDateTime(long wallMs, long offsetMs) {
+        return overlayDate(wallMs, offsetMs) + "(" + overlayWeekday(wallMs, offsetMs) + ") "
+                + overlayClock(wallMs, offsetMs);
+    }
+
     static int shiftDx(int index) {
         return SHIFTS[shiftSlot(index)][0];
     }
