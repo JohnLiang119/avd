@@ -407,6 +407,40 @@ public class MemLogicTest {
     }
 
     @Test
+    public void overlayWeekdayRequestedDates() {
+        long tw = 8 * 3_600_000L;
+        assertEquals('五', MemLogic.overlayWeekday(1_798_128_000_000L, tw)); // 2026-12-25 00:00（UTC+8）
+        assertEquals('日', MemLogic.overlayWeekday(1_798_300_800_000L, tw)); // 2026-12-27 00:00（UTC+8）
+        assertEquals('五', MemLogic.overlayWeekday(1_798_732_800_000L, tw)); // 2027-01-01 00:00（UTC+8）
+        assertEquals('四', MemLogic.overlayWeekday(0, 0)); // 1970-01-01
+        assertEquals('三', MemLogic.overlayWeekday(-1, 0)); // 1969-12-31 23:59:59.999
+    }
+
+    @Test
+    public void overlayWeekdayChangesWithDateAtMidnight() {
+        long tw = 8 * 3_600_000L;
+        long midnight = 1_798_732_800_000L; // 2027-01-01 00:00（UTC+8）
+        assertEquals("2026/12/31(四) 11:59", MemLogic.overlayDateTime(midnight - 1, tw));
+        assertEquals("2027/01/01(五) 12:00", MemLogic.overlayDateTime(midnight, tw));
+        // 同一瞬間在 UTC 仍是 2026/12/31（星期四）下午 4 點
+        assertEquals("2026/12/31(四) 4:00", MemLogic.overlayDateTime(midnight, 0));
+        assertEquals("2026/12/25(五) 8:43", MemLogic.overlayDateTime(1_798_159_380_000L, tw)); // 2026-12-25 08:43
+    }
+
+    @Test
+    public void overlayWeekdayMatchesJavaTimeEveryDay() {
+        // 1900-01-01 到 2200-12-31 每天的開頭與結尾（UTC）與 java.time 比對
+        long first = java.time.LocalDate.of(1900, 1, 1).toEpochDay();
+        long last = java.time.LocalDate.of(2200, 12, 31).toEpochDay();
+        for (long d = first; d <= last; d++) {
+            int dow = java.time.LocalDate.ofEpochDay(d).getDayOfWeek().getValue() % 7; // 星期日 = 0
+            char expected = MemLogic.WEEKDAYS.charAt(dow);
+            assertEquals(expected, MemLogic.overlayWeekday(d * 86_400_000L, 0));
+            assertEquals(expected, MemLogic.overlayWeekday(d * 86_400_000L + 86_399_999L, 0));
+        }
+    }
+
+    @Test
     public void overlayDateMatchesJavaTimeEveryDay() {
         // 1900-01-01 到 2200-12-31 每天中午（UTC）與 java.time 比對
         java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("uuuu/MM/dd");

@@ -597,10 +597,11 @@ final class MemMonitor {
             d = NetSpeed.format(netSpeed.downMbps());
             u = NetSpeed.format(netSpeed.upMbps());
         }
-        // 日期與時間（tv-overlay-date、tv-overlay-clock）：沿用這個 1 秒取樣；每次讀預設時區，系統改時區後也正確
+        // 日期、星期與時間（tv-overlay-date、tv-overlay-weekday、tv-overlay-clock）：沿用這個 1 秒取樣；
+        // 每次讀預設時區，系統改時區後也正確，過午夜時日期與星期一起更新
         long wall = System.currentTimeMillis();
         long offset = TimeZone.getDefault().getOffset(wall);
-        String c = MemLogic.overlayDate(wall, offset) + " " + MemLogic.overlayClock(wall, offset);
+        String c = MemLogic.overlayDateTime(wall, offset);
         if (--nameCountdown < 0) {
             nameCountdown = NAME_POLL_TICKS - 1;
             updateRssi(); // 先讀：名稱的 dumpsys 查詢可能提早 return（tv-overlay-wifi-rssi D1）
