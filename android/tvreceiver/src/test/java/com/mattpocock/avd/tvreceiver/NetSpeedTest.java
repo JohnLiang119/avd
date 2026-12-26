@@ -196,4 +196,29 @@ public class NetSpeedTest {
                 + "mWifiInfo SSID: F8, BSSID: x\n"));
         assertNull(ssidFromDump("Can't find service: wifi\n"));
     }
+
+    @Test
+    public void rssiValidity() {
+        assertTrue(NetSpeed.rssiValid(-63));
+        assertTrue(NetSpeed.rssiValid(-1));
+        assertTrue(NetSpeed.rssiValid(-126));
+        assertFalse(NetSpeed.rssiValid(NetSpeed.RSSI_INVALID)); // -127
+        assertFalse(NetSpeed.rssiValid(0));
+        assertFalse(NetSpeed.rssiValid(5));
+        assertFalse(NetSpeed.rssiValid(NetSpeed.RSSI_NONE));
+        assertEquals("-63", NetSpeed.rssiText(-63));
+        assertEquals("", NetSpeed.rssiText(-127));
+        assertEquals("", NetSpeed.rssiText(NetSpeed.RSSI_NONE));
+    }
+
+    @Test
+    public void rssiColorBoundaries() {
+        assertEquals(NetSpeed.RSSI_COLOR_GOOD, NetSpeed.rssiColor(-40));
+        assertEquals(NetSpeed.RSSI_COLOR_GOOD, NetSpeed.rssiColor(-60));
+        assertEquals(NetSpeed.RSSI_COLOR_FAIR, NetSpeed.rssiColor(-61));
+        assertEquals(NetSpeed.RSSI_COLOR_FAIR, NetSpeed.rssiColor(-63));
+        assertEquals(NetSpeed.RSSI_COLOR_FAIR, NetSpeed.rssiColor(-75));
+        assertEquals(NetSpeed.RSSI_COLOR_WEAK, NetSpeed.rssiColor(-76));
+        assertEquals(NetSpeed.RSSI_COLOR_WEAK, NetSpeed.rssiColor(-95));
+    }
 }

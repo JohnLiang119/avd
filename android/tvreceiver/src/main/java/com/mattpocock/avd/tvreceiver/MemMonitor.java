@@ -177,6 +177,12 @@ final class MemMonitor {
     private int nameCountdown;
     /** 目前的連線名稱；讀不到為空字串（不顯示）。 */
     private String netName = "";
+    /** Wi-Fi 訊號強度（dBm）；不是 Wi-Fi 或讀不到為 NetSpeed.RSSI_NONE（tv-overlay-wifi-rssi D1）。 */
+    private int netRssi = NetSpeed.RSSI_NONE;
+    private int shownRssi = NetSpeed.RSSI_NONE;
+    /** 上次 log 時是否顯示；只在顯示 ↔ 不顯示切換時記 log。 */
+    private boolean rssiLoggedVisible;
+    private boolean rssiLogged;
 
     /** 某個網路以 dumpsys wifi 查到的 SSID（不可變；ssid 可能為 null 表示查不到）。tv-overlay-wifi-ssid D2。 */
     private static final class SsidCache {
@@ -559,7 +565,8 @@ final class MemMonitor {
             shownUp = null;
             shownClock = null;
             shownName = null;
-            nameCountdown = 0; // 開始時立即查連線名稱
+            shownRssi = NetSpeed.RSSI_NONE;
+            nameCountdown = 0; // 開始時立即查連線名稱與訊號強度
             Log.i(TAG, "網路速度取樣開始（每 " + NetSpeed.POLL_MS / 1000 + " 秒）");
             if (h != null) h.post(netTick);
         } else {
@@ -596,15 +603,19 @@ final class MemMonitor {
         String c = MemLogic.overlayDate(wall, offset) + " " + MemLogic.overlayClock(wall, offset);
         if (--nameCountdown < 0) {
             nameCountdown = NAME_POLL_TICKS - 1;
+            updateRssi(); // 先讀：名稱的 dumpsys 查詢可能提早 return（tv-overlay-wifi-rssi D1）
             updateConnectionName();
         }
         String n = netName;
-        if (!d.equals(shownDown) || !u.equals(shownUp) || !c.equals(shownClock) || !n.equals(shownName)) {
+        int r = netRssi;
+        if (!d.equals(shownDown) || !u.equals(shownUp) || !c.equals(shownClock) || !n.equals(shownName)
+                || r != shownRssi) {
             shownDown = d;
             shownUp = u;
             shownClock = c;
             shownName = n;
-            main.post(() -> overlay.showStatus(c, n, d, u));
+            shownRssi = r;
+            main.post(() -> overlay.showStatus(c, n, r, d, u));
         }
         Handler h = handler;
         if (h != null && netActive) h.postDelayed(netTick, NetSpeed.POLL_MS);
@@ -692,6 +703,38 @@ final class MemMonitor {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * Wi-Fi 訊號強度（tv-overlay-wifi-rssi D1）：已連線且為 Wi-Fi 時讀 WifiManager 的 RSSI，
+     * 只需 ACCESS_WIFI_STATE（不受定位權限限制）；有線、未連線或失敗記為不顯示。
+     */
+    @SuppressWarnings("deprecation")
+    private void updateRssi() {
+        int rssi = NetSpeed.RSSI_NONE;
+        String why;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            NetworkInfo ni = cm == null ? null : cm.getActiveNetworkInfo();
+            if (ni == null || !ni.isConnected()) {
+                why = "未連線";
+            } else if (ni.getType() != ConnectivityManager.TYPE_WIFI) {
+                why = ni.getType() == ConnectivityManager.TYPE_ETHERNET ? "有線網路" : "不是 Wi-Fi";
+            } else {
+                WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                WifiInfo info = wifi == null ? null : wifi.getConnectionInfo();
+                if (info != null) rssi = info.getRssi();
+                why = "讀不到（" + (info == null ? "沒有連線資訊" : rssi) + "）";
+            }
+        } catch (RuntimeException e) {
+            why = "讀取失敗：" + e;
+        }
+        netRssi = rssi;
+        boolean visible = NetSpeed.rssiValid(rssi);
+        if (rssiLogged && visible == rssiLoggedVisible) return;
+        rssiLogged = true;
+        rssiLoggedVisible = visible;
+        Log.i(TAG, visible ? "浮窗訊號強度：" + rssi + " dBm" : "浮窗訊號強度：不顯示（" + why + "）");
     }
 
     /** WifiInfo 的 SSID（沒有定位權限或定位關閉時為 &lt;unknown ssid&gt;）；失敗回傳 null。 */
