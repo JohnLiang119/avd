@@ -183,6 +183,11 @@ final class MemMonitor {
     /** 上次 log 時是否顯示；只在顯示 ↔ 不顯示切換時記 log。 */
     private boolean rssiLoggedVisible;
     private boolean rssiLogged;
+    // ---- CPU 使用率（只在監控執行緒使用；tv-overlay-cpu D2）----
+    private final CpuSampler cpuSampler;
+    /** 整機 CPU 使用率 0～100；讀不到為 CpuUsage.NONE（不顯示）。 */
+    private int netCpu = CpuUsage.NONE;
+    private int shownCpu = CpuUsage.NONE;
 
     /** 某個網路以 dumpsys wifi 查到的 SSID（不可變；ssid 可能為 null 表示查不到）。tv-overlay-wifi-ssid D2。 */
     private static final class SsidCache {
@@ -252,6 +257,18 @@ final class MemMonitor {
         this.context = context;
         am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         overlay = new MemOverlay(context);
+        cpuSampler = new CpuSampler(context, new CpuSampler.Host() {
+            @Override
+            public Handler handler() {
+                return handler;
+            }
+
+            @Override
+            public void cpuResultReady() {
+                Handler h = handler;
+                if (h != null) h.post(() -> nameCountdown = 0); // 下一次網路取樣立刻更新
+            }
+        });
     }
 
     void start() {
@@ -566,7 +583,10 @@ final class MemMonitor {
             shownClock = null;
             shownName = null;
             shownRssi = NetSpeed.RSSI_NONE;
-            nameCountdown = 0; // 開始時立即查連線名稱與訊號強度
+            shownCpu = CpuUsage.NONE;
+            netCpu = CpuUsage.NONE;
+            cpuSampler.reset(); // 不把停止取樣的期間算進去（tv-overlay-cpu D2）
+            nameCountdown = 0; // 開始時立即查連線名稱、訊號強度與 CPU
             Log.i(TAG, "網路速度取樣開始（每 " + NetSpeed.POLL_MS / 1000 + " 秒）");
             if (h != null) h.post(netTick);
         } else {
@@ -605,18 +625,21 @@ final class MemMonitor {
         if (--nameCountdown < 0) {
             nameCountdown = NAME_POLL_TICKS - 1;
             updateRssi(); // 先讀：名稱的 dumpsys 查詢可能提早 return（tv-overlay-wifi-rssi D1）
+            netCpu = cpuSampler.poll(); // 與網路種類無關，有線網路也顯示（tv-overlay-cpu）
             updateConnectionName();
         }
         String n = netName;
         int r = netRssi;
+        int cpu = netCpu;
         if (!d.equals(shownDown) || !u.equals(shownUp) || !c.equals(shownClock) || !n.equals(shownName)
-                || r != shownRssi) {
+                || r != shownRssi || cpu != shownCpu) {
             shownDown = d;
             shownUp = u;
             shownClock = c;
             shownName = n;
             shownRssi = r;
-            main.post(() -> overlay.showStatus(c, n, r, d, u));
+            shownCpu = cpu;
+            main.post(() -> overlay.showStatus(c, n, r, cpu, d, u));
         }
         Handler h = handler;
         if (h != null && netActive) h.postDelayed(netTick, NetSpeed.POLL_MS);
