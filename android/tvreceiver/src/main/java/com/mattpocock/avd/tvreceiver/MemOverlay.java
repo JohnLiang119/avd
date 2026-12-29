@@ -20,9 +20,8 @@ import android.view.WindowManager;
  * 只在主執行緒使用。
  *
  * 全程只有一個 View、只 addView 一次。右邊是表示記憶體狀態的半透明圓點（綠點 12 dp；黃／紅大 20%、同圓心），
- * 左邊同一排是日期與時間、連線名稱、訊號強度、CPU 使用率與網路速度
- * 「2026/12/23(三) 3:45  客廳5G -47  CPU 23%  ↓ 1.2 MB/s  ↑ 0.3 MB/s」
- * （tv-overlay-date、tv-overlay-clock、tv-overlay-net-name、tv-overlay-wifi-rssi、tv-overlay-cpu）。
+ * 左邊同一排是日期與時間、連線名稱與網路速度「2026/12/23(三) 3:45  客廳5G  ↓ 1.2 MB/s  ↑ 0.3 MB/s」
+ * （tv-overlay-date、tv-overlay-clock、tv-overlay-net-name）。
  * 視窗大小建立時算好（含名稱的最大寬度）、之後不變，狀態、時間、名稱或速度改變只重畫；
  * 圓點在螢幕上的位置與只有圓點時相同。以軟體繪製（不初始化 RenderThread／EGL），不可聚焦、不攔截按鍵。
  */
@@ -122,11 +121,10 @@ final class MemOverlay {
 
     /**
      * 日期、星期與時間（「2026/12/23(三) 3:45」）、連線名稱（空字串不顯示）、Wi-Fi 訊號強度（dBm；無效不顯示，
-     * tv-overlay-wifi-rssi）、整機 CPU 使用率（0～100；讀不到不顯示，tv-overlay-cpu）與網路速度的兩個數字
-     * （已格式化，例如 "1.2"、"12"、"0.0"）。
+     * tv-overlay-wifi-rssi）與網路速度的兩個數字（已格式化，例如 "1.2"、"12"、"0.0"）。
      */
-    void showStatus(String clock, String name, int rssi, int cpu, String down, String up) {
-        view.setStatus(clock, name, rssi, cpu, down, up);
+    void showStatus(String clock, String name, int rssi, String down, String up) {
+        view.setStatus(clock, name, rssi, down, up);
     }
 
     /** 防燒屏：依固定順序換到下一個位置（±4 dp 內）。 */
@@ -143,9 +141,8 @@ final class MemOverlay {
 
     /**
      * 自訂 View＋Canvas：固定大小，由右到左為圓點欄、8 dp、網速區塊（「  ↓ 」、下載數字欄、「 MB/s  ↑ 」、
-     * 上傳數字欄、「 MB/s」，位置固定）、CPU 欄（「CPU 」與靠右的數字，固定寬度，數字依高低上色；讀不到時不佔位置；
-     * tv-overlay-cpu D6）、兩個空白、Wi-Fi 訊號強度（依強弱上色；tv-overlay-wifi-rssi D3）、
-     * 一個空白、連線名稱（最寬 160 dp，過長以「…」截斷；沒有訊號強度時直接接在右邊的欄位前）、兩個空白、
+     * 上傳數字欄、「 MB/s」，位置固定）、Wi-Fi 訊號強度（靠右貼著網速，依強弱上色；tv-overlay-wifi-rssi D3）、
+     * 一個空白、連線名稱（最寬 160 dp，過長以「…」截斷；沒有訊號強度時貼著網速）、兩個空白、
      * 日期、星期與時間（靠右貼著名稱；沒有名稱時貼著網速；tv-overlay-date D2、tv-overlay-weekday D2）。數字在固定寬度的欄位裡靠右；只在內容改變時重畫（tv-overlay-net-name D2）。
      */
     static final class OverlayView extends View {
@@ -161,9 +158,6 @@ final class MemOverlay {
         private static final String NAME_GAP = "  ";
         /** 名稱與訊號強度之間。 */
         private static final String RSSI_GAP = " ";
-        /** CPU 欄的標籤，以及它與左邊欄位之間的空白（tv-overlay-cpu D6）。 */
-        private static final String CPU_LABEL = "CPU ";
-        private static final String CPU_GAP = "  ";
         private static final int OUTLINE_COLOR = 0x99000000;
 
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -181,10 +175,6 @@ final class MemOverlay {
         private final float nameMaxWidth;
         private final float nameGapWidth;
         private final float rssiGapWidth;
-        private final float cpuLabelWidth;
-        /** CPU 數字欄的寬度（「100%」）。 */
-        private final float cpuNumWidth;
-        private final float cpuGapWidth;
         /** 網速區塊的左緣（固定）。 */
         private final float speedLeft;
         private final float baseline;
@@ -203,10 +193,6 @@ final class MemOverlay {
         private String rssiText = "";
         private float rssiWidth;
         private int rssiColor = NetSpeed.RSSI_COLOR_GOOD;
-        /** 整機 CPU 使用率與畫出的文字（讀不到時為空字串）、顏色。 */
-        private int cpu = CpuUsage.NONE;
-        private String cpuText = "";
-        private int cpuColor = NetSpeed.RSSI_COLOR_GOOD;
 
         OverlayView(Context c, int greenPx) {
             super(c);
@@ -241,16 +227,11 @@ final class MemOverlay {
             rssiGapWidth = text.measureText(RSSI_GAP);
             // 訊號強度欄以「 -126」為準（tv-overlay-wifi-rssi D3）
             float rssiMaxWidth = rssiGapWidth + text.measureText("-") + 3 * digit;
-            // CPU 欄以「  CPU 100%」為準（tv-overlay-cpu D6）
-            cpuLabelWidth = text.measureText(CPU_LABEL);
-            cpuNumWidth = 3 * digit + text.measureText("%");
-            cpuGapWidth = text.measureText(CPU_GAP);
-            float cpuMaxWidth = cpuGapWidth + cpuLabelWidth + cpuNumWidth;
-            speedLeft = pad + clockWidth + nameGapWidth + nameMaxWidth + rssiMaxWidth + cpuMaxWidth;
-            // 文字總寬即「2026/12/31(四) 12:59  （最長的名稱） -126  CPU 100%  ↓ 99.9 MB/s  ↑ 99.9 MB/s」
+            speedLeft = pad + clockWidth + nameGapWidth + nameMaxWidth + rssiMaxWidth;
+            // 文字總寬即「2026/12/31(四) 12:59  （最長的名稱） -126  ↓ 99.9 MB/s  ↑ 99.9 MB/s」
             float speedWidth = text.measureText(DOWN_PREFIX) + numWidth + text.measureText(MIDDLE) + numWidth
                     + text.measureText(UNIT);
-            float textWidth = clockWidth + nameGapWidth + nameMaxWidth + rssiMaxWidth + cpuMaxWidth + speedWidth;
+            float textWidth = clockWidth + nameGapWidth + nameMaxWidth + rssiMaxWidth + speedWidth;
             Paint.FontMetrics fm = text.getFontMetrics();
             int textHeight = (int) Math.ceil(fm.descent - fm.ascent + 2 * stroke);
             width = (int) Math.ceil(pad + textWidth) + Math.round(GAP_DP * density) + dotSize;
@@ -265,15 +246,10 @@ final class MemOverlay {
             invalidate();
         }
 
-        void setStatus(String newClock, String newName, int newRssi, int newCpu, String newDown, String newUp) {
-            if (newClock.equals(clock) && newName.equals(name) && newRssi == rssi && newCpu == cpu
-                    && newDown.equals(down) && newUp.equals(up)) return;
+        void setStatus(String newClock, String newName, int newRssi, String newDown, String newUp) {
+            if (newClock.equals(clock) && newName.equals(name) && newRssi == rssi && newDown.equals(down)
+                    && newUp.equals(up)) return;
             clock = newClock;
-            if (newCpu != cpu) {
-                cpu = newCpu;
-                cpuText = CpuUsage.text(newCpu);
-                cpuColor = CpuUsage.color(newCpu);
-            }
             if (newRssi != rssi) {
                 rssi = newRssi;
                 rssiText = NetSpeed.rssiText(newRssi);
@@ -306,27 +282,18 @@ final class MemOverlay {
         @Override
         protected void onDraw(Canvas canvas) {
             float x = speedLeft;
-            // 由網速左緣往左：CPU、訊號強度、名稱、時間（tv-overlay-cpu D6、tv-overlay-wifi-rssi D3）
+            // 由網速左緣往左：訊號強度、名稱、時間（tv-overlay-wifi-rssi D3）
             float right = x;
-            // 右邊緊鄰的是名稱或訊號強度時，下一欄之前還要留空白（CPU 欄自己含左邊的空白）
-            boolean needGap = false;
-            if (!cpuText.isEmpty()) {
-                drawLeft(canvas, cpuText, right - text.measureText(cpuText), cpuColor);
-                drawLeft(canvas, CPU_LABEL, right - cpuNumWidth - cpuLabelWidth);
-                right -= cpuNumWidth + cpuLabelWidth + cpuGapWidth;
-            }
             if (!rssiText.isEmpty()) {
                 drawLeft(canvas, rssiText, right - rssiWidth, rssiColor);
                 right -= rssiWidth;
-                needGap = true;
             }
             if (!nameText.isEmpty()) {
-                if (needGap) right -= rssiGapWidth;
+                if (right < x) right -= rssiGapWidth;
                 drawRight(canvas, nameText, right);
                 right -= nameWidth;
-                needGap = true;
             }
-            if (!clock.isEmpty()) drawRight(canvas, clock, needGap ? right - nameGapWidth : right);
+            if (!clock.isEmpty()) drawRight(canvas, clock, right < x ? right - nameGapWidth : right);
             x = drawLeft(canvas, DOWN_PREFIX, x);
             x += numWidth;
             drawRight(canvas, down, x);
