@@ -14,8 +14,15 @@
 
 ## 3. 驗證與發布
 
-- [ ] 3.1 本機：JUnit、以 Android 框架 jar 編譯、`npm test`、`vue-tsc`、`npm run build`。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 TVReceiver APK。
+- [x] 3.1 本機：JUnit、以 Android 框架 jar 編譯、`npm test`、`vue-tsc`、`npm run build`。
+  - TVReceiver JUnit 105 個通過（新增 `CpuUsageTest` 15 個）。
+  - `/proc/stat` 的計算在雲端 Linux 機器實測：閒置 1%、四核心中一個滿載 25%。
+  - 核心閒置統計無法在雲端實測（該機器沒有 cpuidle 驅動），只有單元測試。
+  - npm test 632 個通過；vue-tsc、build 通過。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release 含 TVReceiver APK。
+  - 開發分支 run 52561003362 成功（含 `:tvreceiver:testDebugUnitTest`）。
+  - 進版 1.0.199，PR #47 合併，main run 52561917663 成功。
+  - Release v1.0.199 含 TVReceiver_1.0.199.apk（149,246 bytes），dex 內含 `CpuSampler`、`CpuUsage$IdleWindow`。
 - [ ] 3.3 實機（使用者）：
   - logcat 的「浮窗 CPU：來源 …」顯示實際用到哪個來源。
   - 數值與 `adb shell top` 的整機使用率大致相符。
