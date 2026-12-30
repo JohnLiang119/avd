@@ -94,6 +94,11 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     /** 上次記到 logcat 的倍率（每個倍率只記一次）。 */
     private float memLoggedScale = -1f;
     private boolean resumed;
+    /**
+     * 這個畫面何時開始顯示（System.currentTimeMillis）；沒有在顯示為 0。
+     * 自動更新在無法判斷前景 App 時，據此決定能否跳安裝畫面（OpenSpec tv-update-quiet D1）。
+     */
+    static volatile long resumedSinceMs;
     private MemMonitor panelMonitor;
     private final MemMonitor.PanelListener panelListener = this::onMemPanel;
     private final Runnable retryPanel = this::updateMemPanel;
@@ -122,6 +127,7 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     protected void onResume() {
         super.onResume();
         resumed = true;
+        resumedSinceMs = System.currentTimeMillis();
         updateOverlayHint();
         bindSession();
         updateMemPanel();
@@ -131,6 +137,7 @@ public class ReceiverActivity extends Activity implements ReceiverSession.Listen
     protected void onPause() {
         super.onPause();
         resumed = false;
+        resumedSinceMs = 0;
         updateMemPanel(); // 離開畫面立即停止更新
     }
 
