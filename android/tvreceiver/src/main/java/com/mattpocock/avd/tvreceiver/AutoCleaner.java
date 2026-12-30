@@ -112,7 +112,7 @@ final class AutoCleaner {
         }
 
         // 2. 使用紀錄：60 秒內進過前景、最後使用時間
-        if (!hasUsageAccess()) {
+        if (!hasUsageAccess(context)) {
             Log.w(TAG, pre + "取不到使用紀錄（未授權 PACKAGE_USAGE_STATS），保守起見不清理");
             return null;
         }
@@ -221,7 +221,7 @@ final class AutoCleaner {
 
     /** 與 UsageStatsService 相同的判斷：AppOps 允許，或 AppOps 為預設且已 pm grant PACKAGE_USAGE_STATS。 */
     @SuppressWarnings("deprecation")
-    private boolean hasUsageAccess() {
+    static boolean hasUsageAccess(Context context) {
         try {
             AppOpsManager ops = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
             int mode = ops == null ? AppOpsManager.MODE_DEFAULT
