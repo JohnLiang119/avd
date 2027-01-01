@@ -13,7 +13,7 @@ vi.mock('@capacitor/core', () => ({
 
 import {
   toAudioProbe,
-  castAudioWarning,
+  castAudioConvertNote,
   describeConvertProgress,
   convertProgressPercent,
   canCastOriginalAfter,
@@ -54,17 +54,22 @@ describe('toAudioProbe', () => {
   });
 });
 
-describe('castAudioWarning', () => {
-  it('說明原因與轉換會做的事', () => {
-    const text = castAudioWarning('E-AC-3（杜比數位 Plus）');
-    expect(text).toContain('聲音格式是 E-AC-3（杜比數位 Plus）');
-    expect(text).toContain('沒有聲音');
+describe('castAudioConvertNote', () => {
+  it('說明原因、轉換會做的事，以及原檔會被取代', () => {
+    const text = castAudioConvertNote('E-AC-3（杜比數位 Plus）');
+    expect(text).toContain('聲音格式是 E-AC-3（杜比數位 Plus），電視的投放播放器播不出來。');
     expect(text).toContain('AAC 立體聲');
+    expect(text).toContain('畫面不變');
     expect(text).toContain('取代原檔');
+    expect(text).toContain('開始投放');
   });
 
   it('不知道格式名稱時仍是通順的句子', () => {
-    expect(castAudioWarning('')).toMatch(/^這部影片的聲音格式，電視的投放播放器不支援/);
+    expect(castAudioConvertNote('')).toMatch(/^這部影片的聲音格式，電視的投放播放器播不出來。\n正在轉成 AAC 立體聲/);
+  });
+
+  it('不是問句：轉換不經詢問就開始', () => {
+    expect(castAudioConvertNote('AC-3（杜比數位）')).not.toMatch(/[?？]|要不要|是否/);
   });
 });
 

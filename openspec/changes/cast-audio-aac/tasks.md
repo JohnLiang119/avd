@@ -17,5 +17,10 @@
   - yt-dlp 2026.12.12 對模擬格式清單：有 ec-3／ac-3 時由 `137+328` 改選 `137+140`；其餘情況見 design.md D1。
   - 實際 ffmpeg 轉換 ec-3／ac-3 測試檔：結果為 avc1 + AAC 立體聲 192 kbps，片長相同，`moov` 在檔頭，進度 1%→99%。
   - 對話框三個畫面在瀏覽器顯示正常。
-- [ ] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
+- [x] 3.2 雲端 workflow_dispatch 編譯成功；進版、PR、合併、確認 Release。
+  - 開發分支編譯（run 53104001517）：APK、MSI 成功，`:app:testDebugUnitTest` 通過。
+  - PR #50 合併（faf8675），main 的發布流程（run 53104427891）成功。
+  - Release v1.0.202 含 AVD APK、MSI、PrimeKey、TVReceiver 四個檔案。
+  - 發布的 APK：dex 內有 `Mp4Audio`、`AacConvert`、`CastAudioConverter`、`DownloadFormat` 與新的格式條件（舊條件只剩作為新條件的結尾）；
+    前端資源內有對話框文字；`libffmpeg.so` 與 `libffmpeg.zip.so` 仍在。
 - [ ] 3.3 實機（使用者）：新下載為 mp4a；舊的 ec-3 檔投放時出現提示，轉換後電視有聲音、原檔已取代。

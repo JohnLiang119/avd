@@ -1759,8 +1759,9 @@
       搜不到時可手動輸入 IP（電視的「設定 → 網路」可查到）。
     -->
     <!--
-      投放前的聲音檢查（cast-audio-aac D5）：影片的聲音是杜比（E-AC-3／AC-3）時，電視的投放播放器播不出聲音。
-      同一個對話框有三個畫面：詢問、轉換中（進度與取消）、轉換失敗（原因，原檔完好時仍可直接投放）。
+      投放前的聲音檢查（cast-audio-aac D5、cast-audio-auto-convert）：影片的聲音是杜比（E-AC-3／AC-3）時，
+      電視的投放播放器播不出聲音，不經詢問直接轉成 AAC。
+      對話框有兩個畫面：轉換中（說明、進度與取消）、轉換失敗（原因，原檔完好時仍可直接投放）。
     -->
     <van-dialog
       v-model:show="castAudioDialog.show"
@@ -1774,19 +1775,13 @@
           style="font-size: 12px; color: #94a3b8; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >{{ castAudioDialog.title }}</div>
 
-        <template v-if="castAudioDialog.stage === 'ask'">
-          <p style="font-size: 13px; color: #334155; margin: 0 0 4px; line-height: 1.7; white-space: pre-line;">{{ castAudioWarning(castAudioDialog.codecLabel) }}</p>
-          <van-button type="primary" block @click="answerCastAudio('convert')">轉換並投放</van-button>
-          <van-button block plain @click="answerCastAudio('direct')">直接投放（可能沒有聲音）</van-button>
-          <van-button block plain style="border: none; color: #64748b;" @click="answerCastAudio('cancel')">取消</van-button>
-        </template>
-
-        <template v-else-if="castAudioDialog.stage === 'converting'">
-          <p style="font-size: 13px; color: #334155; margin: 0; text-align: center;">{{ describeConvertProgress(castAudioDialog.progress) }}</p>
+        <template v-if="castAudioDialog.stage !== 'failed'">
+          <p style="font-size: 13px; color: #334155; margin: 0 0 4px; line-height: 1.7; white-space: pre-line;">{{ castAudioConvertNote(castAudioDialog.codecLabel) }}</p>
+          <p style="font-size: 13px; color: #0f172a; margin: 0; text-align: center; font-weight: bold;">{{ describeConvertProgress(castAudioDialog.progress) }}</p>
           <van-progress :percentage="convertProgressPercent(castAudioDialog.progress)" :show-pivot="false" color="#0f172a" stroke-width="6" />
-          <p style="font-size: 12px; color: #94a3b8; margin: 0 0 4px; text-align: center; line-height: 1.6;">只轉聲音，畫面不重新壓縮。完成前請不要關閉 App。</p>
+          <p style="font-size: 12px; color: #94a3b8; margin: 0 0 4px; text-align: center; line-height: 1.6;">完成前請不要關閉 App。</p>
           <!-- 寫回原檔途中不能停：停在一半原檔就不完整了 -->
-          <van-button block plain :disabled="castAudioDialog.progress?.phase === 'save'" @click="cancelCastAudioConvert">取消轉換</van-button>
+          <van-button block plain :disabled="castAudioDialog.progress?.phase === 'save'" @click="cancelCastAudioConvert">取消（不投放）</van-button>
         </template>
 
         <template v-else>
@@ -2515,7 +2510,7 @@ import {
   setCastVolume, setCastMuted, volumeToPercent, percentToVolume, setCastAudioOnly, audioOnlyToggleLabel,
   findRememberedTv, sanitizeRememberedTv, formatCastTime, clampSeekTarget, describePlayerState, shouldRediscover, castErrorOf, isValidIpv4,
   probeCastAudio, convertCastAudio, cancelCastConvert, onCastConvertProgress,
-  castAudioWarning, describeConvertProgress, convertProgressPercent, canCastOriginalAfter,
+  castAudioConvertNote, describeConvertProgress, convertProgressPercent, canCastOriginalAfter,
   type TvDevice, type RememberedTv, type CastStatus, type CastConvertProgress,
 } from './services/tvCast';
 import {
@@ -6836,32 +6831,27 @@ const openTvPicker = (task: DownloadTask | null, devices?: TvDevice[]) => {
   }
 };
 
-// ── 投放前的聲音檢查與轉換（OpenSpec cast-audio-aac D5） ──
-// 電視的 Cast 播放器不支援杜比（E-AC-3／AC-3）：投放後只有畫面。投放前先檢查，問使用者要不要轉成 AAC。
+// ── 投放前的聲音檢查與轉換（OpenSpec cast-audio-aac D5、cast-audio-auto-convert） ──
+// 電視的 Cast 播放器不支援杜比（E-AC-3／AC-3）：投放後只有畫面。投放前先檢查，是杜比就不經詢問直接轉成 AAC。
 
-type CastAudioChoice = 'convert' | 'direct' | 'cancel';
+/** 轉換失敗後使用者的選擇：直接投放原檔，或不投放。 */
+type CastAudioChoice = 'direct' | 'cancel';
 
-/** 對話框的三個畫面：ask 詢問、converting 轉換中、failed 轉換失敗。 */
+/** 對話框的畫面：converting 轉換中、failed 轉換失敗；idle 是沒有顯示時。 */
 const castAudioDialog = ref({
   show: false,
-  stage: 'ask' as 'ask' | 'converting' | 'failed',
+  stage: 'idle' as 'idle' | 'converting' | 'failed',
   title: '',
   codecLabel: '',
   progress: null as CastConvertProgress | null,
   failure: '',
   canCastOriginal: true,
 });
-/** 正在檢查、詢問或轉換：這段期間不接受另一次投放。 */
+/** 正在檢查或轉換：這段期間不接受另一次投放。 */
 const castPreparing = ref(false);
 let castAudioAnswer: ((choice: CastAudioChoice) => void) | null = null;
 
-const castAudioDialogTitle = computed(() => {
-  switch (castAudioDialog.value.stage) {
-    case 'converting': return '正在轉換聲音';
-    case 'failed': return '轉換失敗';
-    default: return '電視可能沒有聲音';
-  }
-});
+const castAudioDialogTitle = computed(() => (castAudioDialog.value.stage === 'failed' ? '轉換失敗' : '正在轉換聲音'));
 
 const answerCastAudio = (choice: CastAudioChoice) => {
   const resolve = castAudioAnswer;
@@ -6879,7 +6869,7 @@ const askCastAudio = (patch: Partial<typeof castAudioDialog.value>): Promise<Cas
 
 const closeCastAudioDialog = () => {
   // 先離開「轉換中」再關閉：否則下面的 watch 會以為是使用者中途關掉而取消轉換
-  castAudioDialog.value = { ...castAudioDialog.value, stage: 'ask', show: false };
+  castAudioDialog.value = { ...castAudioDialog.value, stage: 'idle', show: false };
 };
 
 const cancelCastAudioConvert = () => {
@@ -6894,7 +6884,8 @@ watch(() => castAudioDialog.value.show, (show) => {
 });
 
 /**
- * 投放前確認電視播得出聲音。回傳要投放的位置；使用者取消（或已有另一次投放在準備）時回 null。
+ * 投放前確認電視播得出聲音：聲音是杜比時不經詢問直接轉成 AAC（使用者 2027-01-01 指示）。
+ * 回傳要投放的位置；使用者取消轉換（或已有另一次投放在準備）時回 null。
  * 檢查本身不會失敗：讀不懂的檔案照常投放。
  */
 const prepareCastUri = async (task: DownloadTask): Promise<string | null> => {
@@ -6908,13 +6899,10 @@ const prepareCastUri = async (task: DownloadTask): Promise<string | null> => {
     // 先前轉好、但無法取代原檔而另外保存的：直接用它
     if (probe.cachedUri) return probe.cachedUri;
 
-    const choice = await askCastAudio({
-      stage: 'ask', title: task.title || '', codecLabel: probe.codecLabel, progress: null, failure: '',
-    });
-    if (choice === 'cancel') return null;
-    if (choice === 'direct') return original;
-
-    castAudioDialog.value = { ...castAudioDialog.value, stage: 'converting', progress: null, show: true };
+    castAudioDialog.value = {
+      ...castAudioDialog.value,
+      stage: 'converting', title: task.title || '', codecLabel: probe.codecLabel, progress: null, failure: '', show: true,
+    };
     try {
       progressHandle = await onCastConvertProgress((p) => {
         if (castAudioDialog.value.stage === 'converting') castAudioDialog.value.progress = p;

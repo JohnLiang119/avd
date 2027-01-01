@@ -236,11 +236,15 @@ export function toAudioProbe(data: unknown): CastAudioProbe {
   };
 }
 
-/** 詢問對話框的說明：為什麼會沒有聲音、轉換會做什麼。 */
-export function castAudioWarning(codecLabel: string): string {
-  const format = codecLabel ? `聲音格式是 ${codecLabel}` : '這部影片的聲音格式';
-  return `${format}，電視的投放播放器不支援，投放後只有畫面、沒有聲音。\n\n`
-    + '可以先在手機上把聲音轉成 AAC 立體聲（畫面不變）。轉好後會取代原檔，之後投放不必再轉。';
+/**
+ * 轉換畫面的說明：為什麼要轉、會做什麼。
+ * 轉換不經詢問就開始（cast-audio-auto-convert），所以這裡要講清楚原檔會被取代。
+ */
+export function castAudioConvertNote(codecLabel: string): string {
+  const reason = codecLabel
+    ? `聲音格式是 ${codecLabel}，電視的投放播放器播不出來。`
+    : '這部影片的聲音格式，電視的投放播放器播不出來。';
+  return `${reason}\n正在轉成 AAC 立體聲（畫面不變），轉好後會取代原檔並開始投放。`;
 }
 
 /** 轉換進行中顯示的文字。 */
