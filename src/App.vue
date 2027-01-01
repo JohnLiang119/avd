@@ -1758,6 +1758,45 @@
       投放到電視（cast-to-tv）：選擇電視。搜尋只找得到同一網路的 Chromecast 電視；
       搜不到時可手動輸入 IP（電視的「設定 → 網路」可查到）。
     -->
+    <!--
+      投放前的聲音檢查（cast-audio-aac D5）：影片的聲音是杜比（E-AC-3／AC-3）時，電視的投放播放器播不出聲音。
+      同一個對話框有三個畫面：詢問、轉換中（進度與取消）、轉換失敗（原因，原檔完好時仍可直接投放）。
+    -->
+    <van-dialog
+      v-model:show="castAudioDialog.show"
+      :title="castAudioDialogTitle"
+      :show-confirm-button="false"
+      style="max-width: 340px; width: 88%;"
+    >
+      <div style="padding: 10px 20px 18px; display: flex; flex-direction: column; gap: 10px;">
+        <div
+          v-if="castAudioDialog.title"
+          style="font-size: 12px; color: #94a3b8; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        >{{ castAudioDialog.title }}</div>
+
+        <template v-if="castAudioDialog.stage === 'ask'">
+          <p style="font-size: 13px; color: #334155; margin: 0 0 4px; line-height: 1.7; white-space: pre-line;">{{ castAudioWarning(castAudioDialog.codecLabel) }}</p>
+          <van-button type="primary" block @click="answerCastAudio('convert')">轉換並投放</van-button>
+          <van-button block plain @click="answerCastAudio('direct')">直接投放（可能沒有聲音）</van-button>
+          <van-button block plain style="border: none; color: #64748b;" @click="answerCastAudio('cancel')">取消</van-button>
+        </template>
+
+        <template v-else-if="castAudioDialog.stage === 'converting'">
+          <p style="font-size: 13px; color: #334155; margin: 0; text-align: center;">{{ describeConvertProgress(castAudioDialog.progress) }}</p>
+          <van-progress :percentage="convertProgressPercent(castAudioDialog.progress)" :show-pivot="false" color="#0f172a" stroke-width="6" />
+          <p style="font-size: 12px; color: #94a3b8; margin: 0 0 4px; text-align: center; line-height: 1.6;">只轉聲音，畫面不重新壓縮。完成前請不要關閉 App。</p>
+          <!-- 寫回原檔途中不能停：停在一半原檔就不完整了 -->
+          <van-button block plain :disabled="castAudioDialog.progress?.phase === 'save'" @click="cancelCastAudioConvert">取消轉換</van-button>
+        </template>
+
+        <template v-else>
+          <p style="font-size: 13px; color: #334155; margin: 0 0 4px; line-height: 1.7; word-break: break-word;">{{ castAudioDialog.failure }}</p>
+          <van-button v-if="castAudioDialog.canCastOriginal" type="primary" block @click="answerCastAudio('direct')">直接投放（可能沒有聲音）</van-button>
+          <van-button block plain @click="answerCastAudio('cancel')">關閉</van-button>
+        </template>
+      </div>
+    </van-dialog>
+
     <van-popup v-model:show="showTvPicker" position="bottom" round closeable :style="{ maxHeight: '85vh' }">
       <div style="padding: 20px 16px 24px;">
         <div style="font-size: 16px; font-weight: bold; color: #0f172a; margin-bottom: 4px;">選擇電視</div>
@@ -2475,7 +2514,9 @@ import {
   discoverTvs, castToTv, pauseCast, resumeCast, seekCast, stopCast, getCastState, onCastStatus,
   setCastVolume, setCastMuted, volumeToPercent, percentToVolume, setCastAudioOnly, audioOnlyToggleLabel,
   findRememberedTv, sanitizeRememberedTv, formatCastTime, clampSeekTarget, describePlayerState, shouldRediscover, castErrorOf, isValidIpv4,
-  type TvDevice, type RememberedTv, type CastStatus,
+  probeCastAudio, convertCastAudio, cancelCastConvert, onCastConvertProgress,
+  castAudioWarning, describeConvertProgress, convertProgressPercent, canCastOriginalAfter,
+  type TvDevice, type RememberedTv, type CastStatus, type CastConvertProgress,
 } from './services/tvCast';
 import {
   appendErrorEntry, formatErrorLog, sortedForDisplay, decideJournalTransition, type ErrorEntry,
@@ -6795,15 +6836,121 @@ const openTvPicker = (task: DownloadTask | null, devices?: TvDevice[]) => {
   }
 };
 
-/** 投放到指定電視；成功時記住它。失敗時丟出原生端的錯誤，交給呼叫者決定是否重試。 */
-const startCast = async (task: DownloadTask, tv: RememberedTv) => {
+// ── 投放前的聲音檢查與轉換（OpenSpec cast-audio-aac D5） ──
+// 電視的 Cast 播放器不支援杜比（E-AC-3／AC-3）：投放後只有畫面。投放前先檢查，問使用者要不要轉成 AAC。
+
+type CastAudioChoice = 'convert' | 'direct' | 'cancel';
+
+/** 對話框的三個畫面：ask 詢問、converting 轉換中、failed 轉換失敗。 */
+const castAudioDialog = ref({
+  show: false,
+  stage: 'ask' as 'ask' | 'converting' | 'failed',
+  title: '',
+  codecLabel: '',
+  progress: null as CastConvertProgress | null,
+  failure: '',
+  canCastOriginal: true,
+});
+/** 正在檢查、詢問或轉換：這段期間不接受另一次投放。 */
+const castPreparing = ref(false);
+let castAudioAnswer: ((choice: CastAudioChoice) => void) | null = null;
+
+const castAudioDialogTitle = computed(() => {
+  switch (castAudioDialog.value.stage) {
+    case 'converting': return '正在轉換聲音';
+    case 'failed': return '轉換失敗';
+    default: return '電視可能沒有聲音';
+  }
+});
+
+const answerCastAudio = (choice: CastAudioChoice) => {
+  const resolve = castAudioAnswer;
+  castAudioAnswer = null;
+  resolve?.(choice);
+};
+
+/** 顯示對話框並等使用者選擇。 */
+const askCastAudio = (patch: Partial<typeof castAudioDialog.value>): Promise<CastAudioChoice> =>
+  new Promise((resolve) => {
+    answerCastAudio('cancel'); // 上一個還沒回答的視為取消
+    castAudioAnswer = resolve;
+    castAudioDialog.value = { ...castAudioDialog.value, ...patch, show: true };
+  });
+
+const closeCastAudioDialog = () => {
+  // 先離開「轉換中」再關閉：否則下面的 watch 會以為是使用者中途關掉而取消轉換
+  castAudioDialog.value = { ...castAudioDialog.value, stage: 'ask', show: false };
+};
+
+const cancelCastAudioConvert = () => {
+  void cancelCastConvert().catch((e) => console.warn('取消轉換失敗', e));
+};
+
+// 對話框被關掉（例如返回鍵）：等待回答的視為取消，轉換中則取消轉換
+watch(() => castAudioDialog.value.show, (show) => {
+  if (show) return;
+  if (castAudioDialog.value.stage === 'converting') cancelCastAudioConvert();
+  answerCastAudio('cancel');
+});
+
+/**
+ * 投放前確認電視播得出聲音。回傳要投放的位置；使用者取消（或已有另一次投放在準備）時回 null。
+ * 檢查本身不會失敗：讀不懂的檔案照常投放。
+ */
+const prepareCastUri = async (task: DownloadTask): Promise<string | null> => {
+  if (castPreparing.value) return null;
+  castPreparing.value = true;
+  const original = task.mediaUri!;
+  let progressHandle: PluginListenerHandle | null = null;
+  try {
+    const probe = await probeCastAudio(original);
+    if (!probe.needsConvert) return original;
+    // 先前轉好、但無法取代原檔而另外保存的：直接用它
+    if (probe.cachedUri) return probe.cachedUri;
+
+    const choice = await askCastAudio({
+      stage: 'ask', title: task.title || '', codecLabel: probe.codecLabel, progress: null, failure: '',
+    });
+    if (choice === 'cancel') return null;
+    if (choice === 'direct') return original;
+
+    castAudioDialog.value = { ...castAudioDialog.value, stage: 'converting', progress: null, show: true };
+    try {
+      progressHandle = await onCastConvertProgress((p) => {
+        if (castAudioDialog.value.stage === 'converting') castAudioDialog.value.progress = p;
+      });
+      return (await convertCastAudio(original)).uri;
+    } catch (e) {
+      const { code, message } = castErrorOf(e);
+      if (code === 'CANCELLED') return null;
+      try {
+        errorLog.value = appendErrorEntry(errorLog.value, { time: Date.now(), context: '轉換聲音', message });
+      } catch (err) {
+        console.error('寫入錯誤日誌失敗', err);
+      }
+      const canCastOriginal = canCastOriginalAfter(code);
+      const next = await askCastAudio({ stage: 'failed', failure: message, canCastOriginal });
+      return next === 'direct' && canCastOriginal ? original : null;
+    }
+  } finally {
+    void progressHandle?.remove();
+    closeCastAudioDialog();
+    castPreparing.value = false;
+  }
+};
+
+/**
+ * 投放到指定電視；成功時記住它。失敗時丟出原生端的錯誤，交給呼叫者決定是否重試。
+ * uri 是 {@link prepareCastUri} 決定的投放位置（通常就是原檔）。
+ */
+const startCast = async (task: DownloadTask, tv: RememberedTv, uri: string) => {
   castConnecting.value = true;
   showLoadingToast({ message: `正在連線「${tv.name}」…`, forbidClick: false, duration: 0 });
   try {
     const status = await castToTv({
       host: tv.host,
       deviceName: tv.name,
-      uri: task.mediaUri!,
+      uri,
       title: task.title || '',
       audioOnly: castAudioOnly.value,
     });
@@ -6828,14 +6975,16 @@ const castVideo = async (task: DownloadTask) => {
     showToast('此為舊版下載，請重新下載以啟用播放功能');
     return;
   }
-  if (castConnecting.value) return;
+  if (castConnecting.value || castPreparing.value) return;
   const tv = rememberedTv.value;
   if (!tv) {
     openTvPicker(task);
     return;
   }
+  const uri = await prepareCastUri(task);
+  if (!uri) return;
   try {
-    await startCast(task, tv);
+    await startCast(task, tv, uri);
   } catch (e) {
     const { code } = castErrorOf(e);
     if (!shouldRediscover(code)) {
@@ -6855,7 +7004,7 @@ const castVideo = async (task: DownloadTask) => {
     const found = findRememberedTv(devices, tv);
     if (found && found.host !== tv.host) {
       try {
-        await startCast(task, { udn: found.udn, name: found.name, host: found.host });
+        await startCast(task, { udn: found.udn, name: found.name, host: found.host }, uri);
         return;
       } catch (err) {
         reportCastFailure(err);
@@ -6896,8 +7045,10 @@ const chooseTv = async (tv: RememberedTv) => {
     showToast(`之後投放到「${tv.name}」`);
     return;
   }
+  const uri = await prepareCastUri(task);
+  if (!uri) return;
   try {
-    await startCast(task, tv);
+    await startCast(task, tv, uri);
   } catch (e) {
     reportCastFailure(e);
   }

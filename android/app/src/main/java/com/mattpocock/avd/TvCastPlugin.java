@@ -45,6 +45,14 @@ public class TvCastPlugin extends Plugin implements TvCastManager.Listener {
     public void load() {
         super.load();
         TvCastManager.get(getContext()).setListener(this);
+        // 上次把轉好的影片寫回原檔時被中斷（App 被關閉）：補寫完（cast-audio-aac D4）
+        worker.execute(() -> {
+            try {
+                CastAudioConverter.resumePendingReplace(getContext());
+            } catch (Exception e) {
+                Log.w(TAG, "補寫轉好的影片失敗", e);
+            }
+        });
     }
 
     @Override
@@ -125,6 +133,90 @@ public class TvCastPlugin extends Plugin implements TvCastManager.Listener {
                 call.reject("投放失敗：" + e.getMessage(), "CAST_FAILED", e);
             }
         });
+    }
+
+    /** 取出並檢查呼叫帶來的影片位置；不合格時已拒絕呼叫並回 null。 */
+    private static Uri mediaUriOf(PluginCall call) {
+        String uriText = call.getString("uri", "");
+        if (uriText.isEmpty()) {
+            call.reject("缺少影片位置", "INVALID_URI");
+            return null;
+        }
+        Uri uri = Uri.parse(uriText);
+        String scheme = uri.getScheme();
+        if (!"content".equals(scheme) && !"file".equals(scheme)) {
+            call.reject("只能處理手機上的檔案", "INVALID_URI");
+            return null;
+        }
+        return uri;
+    }
+
+    /**
+     * 投放前檢查影片的聲音編碼（cast-audio-aac D2）：電視的 Cast 播放器不支援 E-AC-3／AC-3，投放後沒有聲音。
+     * 讀不懂的檔案當作不需要轉換：檢查失敗不該擋住投放。
+     */
+    @PluginMethod
+    public void probeAudio(PluginCall call) {
+        Uri uri = mediaUriOf(call);
+        if (uri == null) return;
+        worker.execute(() -> {
+            String codec = "";
+            boolean needsConvert = false;
+            String cachedUri = "";
+            try {
+                codec = CastAudioConverter.probe(getContext(), uri).audioCodec;
+                needsConvert = Mp4Audio.needsAacForTv(codec);
+                if (needsConvert) {
+                    Uri cached = CastAudioConverter.cachedFor(getContext(), uri);
+                    if (cached != null) cachedUri = cached.toString();
+                }
+            } catch (Exception e) {
+                Log.d(TAG, "無法判斷聲音編碼，照常投放：" + e.getMessage());
+            }
+            JSObject ret = new JSObject();
+            ret.put("codec", codec);
+            ret.put("codecLabel", Mp4Audio.label(codec));
+            ret.put("needsConvert", needsConvert);
+            // 先前轉好、但無法取代原檔而留下的檔案：可以直接投放它，不必再轉
+            ret.put("cachedUri", cachedUri);
+            call.resolve(ret);
+        });
+    }
+
+    /**
+     * 把影片的聲音轉成 AAC（cast-audio-aac D3、D4）；完成後回傳要投放的位置。
+     * 進度以 castConvertProgress 事件回報（phase：prepare、convert、save；percent：0–99，不明為 -1）。
+     */
+    @PluginMethod
+    public void convertAudio(PluginCall call) {
+        Uri uri = mediaUriOf(call);
+        if (uri == null) return;
+        worker.execute(() -> {
+            try {
+                CastAudioConverter.Result result = CastAudioConverter.convert(getContext(), uri, (phase, percent) -> {
+                    JSObject progress = new JSObject();
+                    progress.put("phase", phase);
+                    progress.put("percent", percent);
+                    notifyListeners("castConvertProgress", progress);
+                });
+                JSObject ret = new JSObject();
+                ret.put("uri", result.uri.toString());
+                ret.put("replaced", result.replaced);
+                call.resolve(ret);
+            } catch (CastAudioConverter.Failure e) {
+                Log.w(TAG, "轉換聲音失敗（" + e.code + "）：" + e.getMessage());
+                call.reject(e.getMessage(), e.code, e);
+            } catch (Exception e) {
+                Log.e(TAG, "轉換聲音失敗", e);
+                call.reject("轉換失敗：" + e.getMessage(), "CONVERT_FAILED", e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelConvert(PluginCall call) {
+        CastAudioConverter.cancel();
+        call.resolve();
     }
 
     @PluginMethod

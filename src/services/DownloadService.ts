@@ -31,6 +31,7 @@ import {
   type ChannelTrackingBlocked,
 } from './youtubeDataApi';
 import { parseAttemptTimestamp, shouldAttemptYtDlpUpdate, todayKey } from './ytDlpUpdatePolicy';
+import { VIDEO_FORMAT_SELECTOR } from './downloadFormat';
 
 /** 上次 yt-dlp 成功更新的日期鍵（YYYY-MM-DD），設定頁也會讀來顯示 */
 export const YT_DLP_LAST_UPDATE_CHECK_KEY = 'yt_dlp_last_update_check';
@@ -764,8 +765,8 @@ export const DownloadService = {
       if (options.mp3) {
         args.push('-x', '--audio-format', 'mp3', '--audio-quality', '0');
       } else {
-        // 強制下載 H.264 影片與 M4A 音訊，打包成 mp4 (iPad/iPhone 最高相容性)
-        args.push('-f', 'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best');
+        // H.264 影片與 AAC 音訊，打包成 mp4（iPad／iPhone 與電視投放相容性最高；cast-audio-aac D1）
+        args.push('-f', VIDEO_FORMAT_SELECTOR);
         args.push('--merge-output-format', 'mp4');
       }
 

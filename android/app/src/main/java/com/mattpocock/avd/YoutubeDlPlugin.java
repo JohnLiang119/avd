@@ -1171,7 +1171,8 @@ public class YoutubeDlPlugin extends Plugin {
                         request.addOption("--audio-quality", "0"); // 增加 MP3 取樣率/音質 (0 為最高品質)
                         request.addOption("-o", new File(downloadDir, cleanTitle + ".%(ext)s").getAbsolutePath());
                     } else {
-                        request.addOption("-f", "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best");
+                        // 優先 AAC 音軌：杜比（ec-3／ac-3）投放到電視會沒有聲音（cast-audio-aac D1）
+                        request.addOption("-f", DownloadFormat.VIDEO);
                         request.addOption("--merge-output-format", "mp4");
                         request.addOption("-o", new File(downloadDir, cleanTitle + ".%(ext)s").getAbsolutePath());
                     }
