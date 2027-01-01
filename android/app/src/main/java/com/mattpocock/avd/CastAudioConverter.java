@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.system.Os;
 import android.system.StructStat;
@@ -42,6 +43,8 @@ final class CastAudioConverter {
     /** 無法覆寫原檔時保留的快取檔數量。 */
     private static final int CACHE_KEEP = 2;
     private static final int COPY_BUFFER = 1024 * 1024;
+    /** 轉換期間讓 CPU 保持運作的上限；正常一兩分鐘就結束，上限只是防止忘記釋放。 */
+    private static final long WAKE_LOCK_MAX_MS = 30 * 60_000L;
     /** 工作資料夾底下放快取的子資料夾。 */
     private static final String CACHE_DIR = "aac-cache";
 
@@ -121,13 +124,38 @@ final class CastAudioConverter {
             busy = true;
             cancelled = false;
         }
+        // 轉換要一兩分鐘，比多數手機的螢幕逾時還久：螢幕關了也要繼續轉
+        PowerManager.WakeLock wakeLock = acquireWakeLock(context.getApplicationContext());
         try {
             return doConvert(context.getApplicationContext(), uri, progress);
         } finally {
+            releaseWakeLock(wakeLock);
             process = null;
             synchronized (STATE_LOCK) {
                 busy = false;
             }
+        }
+    }
+
+    private static PowerManager.WakeLock acquireWakeLock(Context app) {
+        try {
+            PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return null;
+            PowerManager.WakeLock lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "avd::CastConvertWakeLock");
+            lock.setReferenceCounted(false);
+            lock.acquire(WAKE_LOCK_MAX_MS);
+            return lock;
+        } catch (Exception e) {
+            Log.w(TAG, "無法取得 WakeLock", e);
+            return null;
+        }
+    }
+
+    private static void releaseWakeLock(PowerManager.WakeLock lock) {
+        try {
+            if (lock != null && lock.isHeld()) lock.release();
+        } catch (Exception e) {
+            Log.w(TAG, "釋放 WakeLock 失敗", e);
         }
     }
 
