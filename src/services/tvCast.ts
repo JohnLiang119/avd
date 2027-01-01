@@ -196,6 +196,83 @@ function toStatus(data: any): CastStatus {
   return status;
 }
 
+// ---- 投放前的聲音檢查與轉換（OpenSpec cast-audio-aac） ----
+
+/** 投放前對影片聲音編碼的檢查結果（原生端 `probeAudio`）。 */
+export interface CastAudioProbe {
+  /** MP4 的編碼四字碼：mp4a、ec-3、ac-3…；沒有聲音軌或讀不懂為空字串 */
+  codec: string;
+  /** 給使用者看的名稱，例如「E-AC-3（杜比數位 Plus）」 */
+  codecLabel: string;
+  /** 電視的 Cast 播放器不支援這個編碼，投放後會沒有聲音 */
+  needsConvert: boolean;
+  /** 先前轉好、但無法取代原檔而留下的檔案；有的話直接投放它。沒有為空字串 */
+  cachedUri: string;
+}
+
+/** 轉換進度（原生端 `castConvertProgress` 事件）。 */
+export interface CastConvertProgress {
+  /** prepare 準備、convert 轉換、save 寫回原檔 */
+  phase: string;
+  /** 0–99；不明為 -1 */
+  percent: number;
+}
+
+/** 轉換完成後要投放的位置；replaced 為 false 表示原檔沒有被取代，uri 是另外保存的檔案。 */
+export interface CastConvertResult {
+  uri: string;
+  replaced: boolean;
+}
+
+/** 原生端的回應轉成檢查結果；缺欄位或格式不符時一律當作不需要轉換（檢查不該擋住投放）。 */
+export function toAudioProbe(data: unknown): CastAudioProbe {
+  const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const codec = typeof d.codec === 'string' ? d.codec : '';
+  return {
+    codec,
+    codecLabel: typeof d.codecLabel === 'string' && d.codecLabel ? d.codecLabel : codec,
+    needsConvert: d.needsConvert === true,
+    cachedUri: typeof d.cachedUri === 'string' ? d.cachedUri : '',
+  };
+}
+
+/** 詢問對話框的說明：為什麼會沒有聲音、轉換會做什麼。 */
+export function castAudioWarning(codecLabel: string): string {
+  const format = codecLabel ? `聲音格式是 ${codecLabel}` : '這部影片的聲音格式';
+  return `${format}，電視的投放播放器不支援，投放後只有畫面、沒有聲音。\n\n`
+    + '可以先在手機上把聲音轉成 AAC 立體聲（畫面不變）。轉好後會取代原檔，之後投放不必再轉。';
+}
+
+/** 轉換進行中顯示的文字。 */
+export function describeConvertProgress(progress: CastConvertProgress | null): string {
+  switch (progress?.phase) {
+    case 'convert':
+      return progress.percent >= 0 ? `正在把聲音轉成 AAC… ${progress.percent}%` : '正在把聲音轉成 AAC…';
+    case 'save':
+      return '正在存回原檔…';
+    default:
+      return '準備轉換…';
+  }
+}
+
+/** 進度條的百分比（0–100）：準備階段 0，寫回原檔時 100。 */
+export function convertProgressPercent(progress: CastConvertProgress | null): number {
+  if (progress?.phase === 'save') return 100;
+  if (progress?.phase !== 'convert' || !Number.isFinite(progress.percent)) return 0;
+  return Math.max(0, Math.min(100, Math.round(progress.percent)));
+}
+
+/**
+ * 轉換失敗後原檔還能不能直接投放。
+ *
+ * 一般的失敗（空間不足、ffmpeg 出錯）發生在動到原檔之前，原檔完好。
+ * SAVE_INTERRUPTED 是寫回原檔途中中斷，原檔暫時不完整（下次開啟 App 會補寫）；
+ * BUSY 是另一部影片正在轉換，這時投放會和它搶資源。兩者都不該接著投放。
+ */
+export function canCastOriginalAfter(code: string | undefined): boolean {
+  return code !== 'SAVE_INTERRUPTED' && code !== 'BUSY' && code !== 'CANCELLED';
+}
+
 // ---- 外掛封裝 ----
 
 export async function discoverTvs(timeoutMs: number = TV_DISCOVER_TIMEOUT_MS): Promise<TvDevice[]> {
@@ -256,6 +333,42 @@ export async function stopCast(): Promise<void> {
 
 export async function getCastState(): Promise<CastStatus> {
   return toStatus(await TvCastPlugin.getState());
+}
+
+/**
+ * 投放前檢查影片的聲音編碼。不會丟出例外：檢查失敗（舊版原生端、讀不到檔案）時當作不需要轉換，照常投放。
+ */
+export async function probeCastAudio(uri: string): Promise<CastAudioProbe> {
+  try {
+    return toAudioProbe(await TvCastPlugin.probeAudio({ uri }));
+  } catch (e) {
+    console.warn('無法檢查影片的聲音編碼，照常投放', e);
+    return toAudioProbe(null);
+  }
+}
+
+/** 把影片的聲音轉成 AAC；完成後才返回。失敗時丟出帶 `code` 的錯誤（見 {@link castErrorOf}）。 */
+export async function convertCastAudio(uri: string): Promise<CastConvertResult> {
+  const result = await TvCastPlugin.convertAudio({ uri });
+  return {
+    uri: typeof result?.uri === 'string' && result.uri ? result.uri : uri,
+    replaced: result?.replaced !== false,
+  };
+}
+
+/** 取消進行中的轉換；`convertCastAudio` 會以 CANCELLED 失敗。 */
+export async function cancelCastConvert(): Promise<void> {
+  await TvCastPlugin.cancelConvert();
+}
+
+/** 轉換進度。回傳的 handle 供結束時 `remove()`。 */
+export function onCastConvertProgress(
+  callback: (progress: CastConvertProgress) => void,
+): Promise<PluginListenerHandle> {
+  return TvCastPlugin.addListener('castConvertProgress', (data: any) => callback({
+    phase: String(data?.phase ?? ''),
+    percent: Number.isFinite(Number(data?.percent)) ? Number(data.percent) : -1,
+  }));
 }
 
 /** 投放狀態變化。回傳的 handle 供卸載時 `remove()`。 */
